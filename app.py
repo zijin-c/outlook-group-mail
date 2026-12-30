@@ -25,7 +25,7 @@ from flask import Flask, g, jsonify, render_template, request, session
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 import users
-from group_api import OutlookApiError, OutlookGroupClient, generate_random_alias
+from group_api import LoginCancelledError, OutlookApiError, OutlookGroupClient, generate_random_alias
 
 app = Flask(
     __name__,
@@ -274,19 +274,34 @@ def _require_admin():
 def _run_login_job(job_id: str, uid: int, email: str, password: str, auto_create_group: bool = True):
     with _lock:
         job = _jobs.get(job_id)
-    if not job:
-        return
+        if not job:
+            return
+        cancel_event: threading.Event | None = job.get("cancel_event")
 
     norm_email = email.strip().lower()
     sdir = users.user_session_dir(uid)
 
+    def _is_cancelled() -> bool:
+        if cancel_event is not None and cancel_event.is_set():
+            return True
+        with _lock:
+            cur = _jobs.get(job_id)
+            return cur is None or cur.get("status") == "cancelled"
+
+    def _ensure_not_cancelled():
+        if _is_cancelled():
+            raise LoginCancelledError("已停止登录")
+
     def cb(msg: str):
         with _lock:
+            if job.get("status") == "cancelled":
+                return
             job["logs"].append(str(msg))
             if len(job["logs"]) > 300:
                 del job["logs"][:100]
 
     try:
+        _ensure_not_cancelled()
         client = asyncio.run(
             OutlookGroupClient.login(
                 email,
@@ -294,9 +309,12 @@ def _run_login_job(job_id: str, uid: int, email: str, password: str, auto_create
                 headless=config.HEADLESS,
                 cb=cb,
                 session_dir=sdir,
+                cancel_event=cancel_event,
             )
         )
+        _ensure_not_cancelled()
         groups = client.get_groups()
+        _ensure_not_cancelled()
         if not groups and auto_create_group:
             cb("  ✨ 当前账号尚无组，正在自动创建组邮箱...")
             try:
@@ -305,8 +323,10 @@ def _run_login_job(job_id: str, uid: int, email: str, password: str, auto_create
                 cb(f"  ✅ 已自动创建组邮箱: {created['email']}")
             except Exception as ce:
                 cb(f"  ⚠️ 自动创建组失败（可进入控制台后手动重试）: {ce}")
+        _ensure_not_cancelled()
         ws = _get_ws(uid)
         with ws.lock:
+            _ensure_not_cancelled()
             existing = ws.mailboxes.get(norm_email)
             if existing:
                 with existing.lock:
@@ -327,12 +347,24 @@ def _run_login_job(job_id: str, uid: int, email: str, password: str, auto_create
         snap = _ws_snapshot(ws)
         snap["ok"] = True
         with _lock:
-            job["status"] = "done"
-            job["result"] = snap
+            if job.get("status") == "cancelled" or (cancel_event is not None and cancel_event.is_set()):
+                job["status"] = "cancelled"
+                job["error"] = "已停止登录"
+            else:
+                job["status"] = "done"
+                job["result"] = snap
+    except LoginCancelledError:
+        with _lock:
+            job["status"] = "cancelled"
+            job["error"] = "已停止登录"
     except Exception as e:
         with _lock:
-            job["status"] = "error"
-            job["error"] = str(e)
+            if job.get("status") == "cancelled" or (cancel_event is not None and cancel_event.is_set()):
+                job["status"] = "cancelled"
+                job["error"] = "已停止登录"
+            else:
+                job["status"] = "error"
+                job["error"] = str(e)
             job["result"] = {"ok": False, "error": str(e)}
 
 
@@ -760,6 +792,7 @@ def api_mailbox_connect():
             "error": "",
             "result": None,
             "created": time.time(),
+            "cancel_event": threading.Event(),
         }
     auto_create_group = bool(data.get("auto_create_group", True))
     threading.Thread(
@@ -783,6 +816,26 @@ def api_login_status():
             "error": job["error"],
             "result": job["result"],
         })
+
+
+@app.route("/api/login/cancel", methods=["POST"])
+@app.route("/api/mailbox/cancel", methods=["POST"])
+def api_login_cancel():
+    uid = int(g.user["id"])
+    data = request.get_json(silent=True) or {}
+    job_id = str(data.get("job") or request.args.get("job") or "").strip()
+    with _lock:
+        job = _jobs.get(job_id)
+        if not job or int(job.get("owner_uid") or -1) != uid:
+            return jsonify({"ok": False, "error": "任务不存在"}), 404
+        if job["status"] == "running":
+            ev = job.get("cancel_event")
+            if ev is not None:
+                ev.set()
+            job["status"] = "cancelled"
+            job["error"] = "已停止登录"
+            job["logs"].append("  ⏹️ 已手动停止登录")
+        return jsonify({"ok": True, "status": job["status"]})
 
 
 @app.route("/api/mailbox/select", methods=["POST"])

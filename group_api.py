@@ -48,6 +48,15 @@ class _HttpLoginUnsupportedError(OutlookApiError):
     """纯 HTTP 登录遇到需浏览器处理的验证步骤，可触发可选浏览器回退。"""
 
 
+class LoginCancelledError(OutlookApiError):
+    """用户主动取消登录。"""
+
+
+def _check_cancel(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise LoginCancelledError("已停止登录")
+
+
 def _emit(cb: ProgressCallback, msg: str) -> None:
     if cb:
         try:
@@ -234,8 +243,10 @@ def refresh_with_cookies(email: str, cookies: list[dict], tenant: str = "organiz
     return creds
 
 
-def http_login(email: str, password: str, cb: ProgressCallback = None) -> dict:
+def http_login(email: str, password: str, cb: ProgressCallback = None,
+               cancel_event: threading.Event | None = None) -> dict:
     """纯 HTTP OAuth2 PKCE 登录微软账号（不启动浏览器）。"""
+    _check_cancel(cancel_event)
     _emit(cb, f"  ⚡ 纯 HTTP 登录: {email}")
     sess = requests.Session()
     sess.headers.update({"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"})
@@ -261,6 +272,7 @@ def http_login(email: str, password: str, cb: ProgressCallback = None) -> dict:
     except requests.RequestException as e:
         raise OutlookApiError(f"连接微软登录服务失败: {e}")
 
+    _check_cancel(cancel_event)
     cfg = _extract_ms_config(r.text)
     if cfg and not cfg.get("sFT") and cfg.get("urlPost"):
         try:
@@ -272,6 +284,7 @@ def http_login(email: str, password: str, cb: ProgressCallback = None) -> dict:
     if not cfg or not cfg.get("urlPost") or not cfg.get("sFT"):
         raise _HttpLoginUnsupportedError("未能解析微软登录页参数")
 
+    _check_cancel(cancel_event)
     gct_url = urllib.parse.urljoin(r.url, cfg.get("urlGetCredentialType") or "/common/GetCredentialType")
     flow_token = cfg.get("sFT", "")
     try:
@@ -300,6 +313,7 @@ def http_login(email: str, password: str, cb: ProgressCallback = None) -> dict:
     except Exception:
         pass
 
+    _check_cancel(cancel_event)
     url_post = _add_sso_reload(urllib.parse.urljoin(r.url, cfg["urlPost"]))
     login_data = {
         "i13": "0",
@@ -325,6 +339,7 @@ def http_login(email: str, password: str, cb: ProgressCallback = None) -> dict:
 
     bad_codes = {50126, 50053, 50034, 50056, "50126", "50053", "50034", "50056"}
     for _ in range(10):
+        _check_cancel(cancel_event)
         loc = cur.headers.get("Location", "")
         if loc and "code=" in loc:
             parsed = urllib.parse.urlparse(loc)
@@ -332,6 +347,7 @@ def http_login(email: str, password: str, cb: ProgressCallback = None) -> dict:
             code = (qs.get("code") or [""])[0]
             if not code:
                 raise _HttpLoginUnsupportedError("授权码为空")
+            _check_cancel(cancel_event)
             creds = _exchange_code(sess, tenant_hint, code, verifier)
             exp_ts = int(creds["claims"].get("exp") or 0)
             _emit(cb, f"  ✅ 纯 HTTP 登录完成，有效期至 {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(exp_ts))}")
@@ -442,8 +458,10 @@ async def _body_text(page) -> str:
 
 
 async def browser_login(email: str, password: str, headless: bool = True,
-                        cb: ProgressCallback = None, login_timeout: int = 180) -> dict:
+                        cb: ProgressCallback = None, login_timeout: int = 180,
+                        cancel_event: threading.Event | None = None) -> dict:
     """用 Playwright 完成一次微软登录，返回 cookie + Bearer token。"""
+    _check_cancel(cancel_event)
     from playwright.async_api import async_playwright
 
     _emit(cb, f"  🌐 浏览器登录: {email}")
@@ -478,6 +496,7 @@ async def browser_login(email: str, password: str, headless: bool = True,
         page.on("request", _on_request)
 
         for _ in range(4):
+            _check_cancel(cancel_event)
             try:
                 await page.goto(MAIL_ENTRY_URL, wait_until="domcontentloaded", timeout=60000)
                 break
@@ -487,6 +506,7 @@ async def browser_login(email: str, password: str, headless: bool = True,
 
         # 等待登录页
         for _ in range(40):
+            _check_cancel(cancel_event)
             await asyncio.sleep(1)
             if "login.microsoftonline.com" in page.url:
                 break
@@ -496,6 +516,7 @@ async def browser_login(email: str, password: str, headless: bool = True,
         ).first
         email_ok = False
         for _ in range(30):
+            _check_cancel(cancel_event)
             try:
                 if await em.is_visible(timeout=800):
                     await asyncio.sleep(1.0)
@@ -508,10 +529,13 @@ async def browser_login(email: str, password: str, headless: bool = True,
             try:
                 await page.reload(wait_until="domcontentloaded", timeout=30000)
                 for _ in range(20):
+                    _check_cancel(cancel_event)
                     await asyncio.sleep(1)
                     if await em.is_visible(timeout=800):
                         email_ok = True
                         break
+            except LoginCancelledError:
+                raise
             except Exception:
                 pass
         if not email_ok:
@@ -530,7 +554,9 @@ async def browser_login(email: str, password: str, headless: bool = True,
 
         deadline = time.time() + login_timeout
         while time.time() < deadline:
+            _check_cancel(cancel_event)
             await asyncio.sleep(1.5)
+            _check_cancel(cancel_event)
             try:
                 url = page.url
                 low_url = url.lower()
@@ -612,6 +638,7 @@ async def browser_login(email: str, password: str, headless: bool = True,
 
         # 等 token 与收件箱就绪
         for _ in range(30):
+            _check_cancel(cancel_event)
             if tokens and "收件箱" in (await _body_text(page)):
                 break
             await asyncio.sleep(1)
@@ -904,9 +931,12 @@ class OutlookGroupClient:
         headless: bool = True,
         cb: ProgressCallback = None,
         session_dir: str | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> "OutlookGroupClient":
+        _check_cancel(cancel_event)
         target_dir = session_dir or _SESSION_DIR
         cached = cls.from_cache(email, session_dir=target_dir, allow_refresh=True)
+        _check_cancel(cancel_event)
         if cached is not None:
             cached._password = password or ""
             _emit(cb, "  ♻️ 复用已保存的登录会话（纯 HTTP）")
@@ -914,13 +944,18 @@ class OutlookGroupClient:
         if not password:
             raise OutlookApiError("本地会话已过期或不存在，请输入密码重新登录")
         try:
-            creds = http_login(email, password, cb=cb)
+            _check_cancel(cancel_event)
+            creds = http_login(email, password, cb=cb, cancel_event=cancel_event)
         except _HttpLoginUnsupportedError as e:
+            _check_cancel(cancel_event)
             if getattr(config, "ENABLE_BROWSER_FALLBACK", True) and importlib.util.find_spec("playwright") is not None:
                 _emit(cb, f"  ↪️ {e}，自动回退浏览器登录...")
-                creds = await browser_login(email, password, headless=headless, cb=cb)
+                creds = await browser_login(
+                    email, password, headless=headless, cb=cb, cancel_event=cancel_event
+                )
             else:
                 raise OutlookApiError(f"{e}（当前环境未启用浏览器回退）")
+        _check_cancel(cancel_event)
         client = cls(
             email,
             creds["cookies"],
@@ -930,6 +965,7 @@ class OutlookGroupClient:
             refresh_token=str(creds.get("refresh_token") or ""),
         )
         client._password = password
+        _check_cancel(cancel_event)
         client.save_cache()
         return client
 

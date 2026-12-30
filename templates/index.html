@@ -1054,7 +1054,10 @@ html[data-theme="dark"] .toast{background:rgba(245,245,247,.94);color:#1d1d1f}
           <span class="track"></span>
         </label>
       </div>
-      <button class="btn btn-primary btn-pill" id="btn-mb-connect" style="height:40px;font-size:14px">连接并读取组邮箱</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-primary btn-pill" id="btn-mb-connect" style="flex:1;height:40px;font-size:14px">连接并读取组邮箱</button>
+        <button type="button" class="btn btn-danger btn-pill" id="btn-mb-cancel" style="display:none;height:40px;padding:0 18px;font-size:14px;flex-shrink:0">停止登录</button>
+      </div>
       <div style="font-size:11.5px;color:var(--muted);text-align:center;margin-top:-6px">纯 HTTP 秒速登录 · 自动续期</div>
       <div class="auth-err" id="mb-err" style="margin-top:0"></div>
       <div id="mb-progress" style="display:none;flex-direction:column;gap:8px">
@@ -1621,15 +1624,59 @@ function renderMailHeader() {
 }
 
 /* ── Mailbox Connect / Select / Disconnect ── */
+let loginState = { running: false, job: '', runId: 0, cancelled: false, timer: null, resolveWait: null };
+
+function setLoginUiBusy(busy) {
+  const btn = $('btn-mb-connect');
+  const cancelBtn = $('btn-mb-cancel');
+  btn.disabled = busy;
+  btn.textContent = busy ? '正在连接...' : '连接并读取组邮箱';
+  cancelBtn.style.display = busy ? 'inline-flex' : 'none';
+  cancelBtn.disabled = false;
+  $('mb-progress').style.display = busy ? 'flex' : 'none';
+}
+
+function clearLoginWait() {
+  if (loginState.timer) {
+    clearTimeout(loginState.timer);
+    loginState.timer = null;
+  }
+  if (loginState.resolveWait) {
+    const fn = loginState.resolveWait;
+    loginState.resolveWait = null;
+    fn();
+  }
+}
+
 function openMailboxSheet() {
-  $('mb-err').classList.remove('show');
-  $('mb-progress').style.display = 'none';
-  $('mb-log').textContent = '';
+  if (loginState.running) {
+    setLoginUiBusy(true);
+  } else {
+    $('mb-err').classList.remove('show');
+    $('mb-log').textContent = '';
+    setLoginUiBusy(false);
+  }
   loadCachedSessions();
   openSheet('sheet-mailbox');
 }
 
+async function cancelMailboxLogin() {
+  if (!loginState.running) return;
+  loginState.cancelled = true;
+  const job = loginState.job;
+  loginState.running = false;
+  loginState.job = '';
+  clearLoginWait();
+  setLoginUiBusy(false);
+  $('mb-err').classList.remove('show');
+  toast('已停止登录');
+  if (job) {
+    try { await post('/api/login/cancel', { job }); } catch (e) {}
+  }
+}
+
 async function connectMailbox(overrideEmail = '', cacheOnly = false) {
+  if (loginState.running) return;
   const email = (overrideEmail || $('mb-email').value).trim();
   const password = cacheOnly ? '' : $('mb-pass').value;
   const errEl = $('mb-err');
@@ -1641,10 +1688,14 @@ async function connectMailbox(overrideEmail = '', cacheOnly = false) {
   }
   if (overrideEmail) $('mb-email').value = email;
   if (!$('sheet-mailbox').classList.contains('show')) openSheet('sheet-mailbox');
-  $('mb-progress').style.display = 'flex';
+
+  const myRun = ++loginState.runId;
+  loginState.running = true;
+  loginState.job = '';
+  loginState.cancelled = false;
   $('mb-prog-text').textContent = cacheOnly ? '正在恢复缓存会话...' : '正在登录微软邮箱...';
   $('mb-log').textContent = '';
-  $('btn-mb-connect').disabled = true;
+  setLoginUiBusy(true);
 
   try {
     const r = await post('/api/mailbox/connect', {
@@ -1652,19 +1703,35 @@ async function connectMailbox(overrideEmail = '', cacheOnly = false) {
       password,
       auto_create_group: $('mb-auto-create') ? $('mb-auto-create').checked : true,
     });
+    if (loginState.runId !== myRun || loginState.cancelled) {
+      if (r && r.ok && r.job) {
+        try { await post('/api/login/cancel', { job: r.job }); } catch (e) {}
+      }
+      return;
+    }
     if (!r.ok) {
-      $('mb-progress').style.display = 'none';
+      setLoginUiBusy(false);
       errEl.textContent = r.error || '启动连接失败';
       errEl.classList.add('show');
       return;
     }
     const job = r.job;
+    loginState.job = job;
     while (true) {
-      await new Promise(res => setTimeout(res, 1100));
+      await new Promise(res => {
+        loginState.resolveWait = res;
+        loginState.timer = setTimeout(() => {
+          loginState.timer = null;
+          loginState.resolveWait = null;
+          res();
+        }, 1100);
+      });
+      if (loginState.runId !== myRun || loginState.cancelled) break;
       let st;
       try { st = await api('/api/login/status?job=' + encodeURIComponent(job)); } catch (e) { continue; }
+      if (loginState.runId !== myRun || loginState.cancelled) break;
       if (!st.ok) {
-        $('mb-progress').style.display = 'none';
+        setLoginUiBusy(false);
         errEl.textContent = st.error || '任务查询失败';
         errEl.classList.add('show');
         break;
@@ -1673,8 +1740,14 @@ async function connectMailbox(overrideEmail = '', cacheOnly = false) {
         $('mb-log').textContent = st.logs.slice(-14).join('\n');
         $('mb-log').scrollTop = $('mb-log').scrollHeight;
       }
+      if (st.status === 'cancelled') {
+        setLoginUiBusy(false);
+        errEl.classList.remove('show');
+        toast('已停止登录');
+        break;
+      }
       if (st.status === 'done') {
-        $('mb-progress').style.display = 'none';
+        setLoginUiBusy(false);
         $('mb-pass').value = '';
         closeSheet('sheet-mailbox');
         applySnapshot(st.result);
@@ -1691,14 +1764,19 @@ async function connectMailbox(overrideEmail = '', cacheOnly = false) {
         break;
       }
       if (st.status === 'error') {
-        $('mb-progress').style.display = 'none';
+        setLoginUiBusy(false);
         errEl.textContent = st.error || '连接失败';
         errEl.classList.add('show');
         break;
       }
     }
   } finally {
-    $('btn-mb-connect').disabled = false;
+    if (loginState.runId === myRun) {
+      clearLoginWait();
+      loginState.running = false;
+      loginState.job = '';
+      setLoginUiBusy(false);
+    }
   }
 }
 
@@ -2253,6 +2331,7 @@ function bindEvents() {
   $('btn-add-mailbox').addEventListener('click', openMailboxSheet);
   $('btn-empty-connect').addEventListener('click', openMailboxSheet);
   $('btn-mb-connect').addEventListener('click', () => connectMailbox());
+  $('btn-mb-cancel').addEventListener('click', cancelMailboxLogin);
   $('mb-pass').addEventListener('keydown', e => { if (e.key === 'Enter') connectMailbox(); });
 
   $('mailbox-list').addEventListener('click', e => {
