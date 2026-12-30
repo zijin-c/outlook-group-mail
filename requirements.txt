@@ -1,0 +1,6 @@
+flask
+requests
+python-dotenv
+# 可选依赖：默认已使用纯 HTTP 登录 + refresh_token 自动续期，轻量 VPS 无需安装浏览器。
+# 如需针对特殊 MFA / 自定义 SSO 租户启用浏览器回退，可取消注释并执行 playwright install chromium：
+# playwright

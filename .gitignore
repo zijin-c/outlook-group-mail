@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.log
+.DS_Store
+data/.secret_key
+data/users.db*
+data/outlook_sessions/
