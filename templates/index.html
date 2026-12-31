@@ -2221,6 +2221,7 @@ async function poll() {
       }
     }
   } catch (e) {
+    console.error('poll error:', e);
     $('sync-msg').textContent = '网络异常';
     $('sync-dot').className = 'sync-dot err';
   } finally {
@@ -2259,8 +2260,8 @@ function syncActiveGroupBadge(total) {
       badge = document.createElement('span');
       badge.className = 'cnt';
       badge.title = '当前组邮件数';
-      const rmBtn = row.querySelector('.rm');
-      if (rmBtn) row.insertBefore(badge, rmBtn);
+      const anchor = row.querySelector(':scope > .sb-acts') || row.querySelector(':scope > .rm');
+      if (anchor && anchor.parentNode === row) row.insertBefore(badge, anchor);
       else row.appendChild(badge);
     }
     badge.textContent = txt;

@@ -496,7 +496,7 @@ function renderList() {
   const q = st.search.trim().toLowerCase();
   const items = st.messages.filter(m => {
     if (!q) return true;
-    const blob = [m.from, m.from_email, m.subject, m.preview, ...(m.codes || [])].join(' ').toLowerCase();
+    const blob = [m.sender || m.from, m.sender_email || m.from_email, m.subject, m.preview, ...(m.codes || [])].join(' ').toLowerCase();
     return blob.includes(q);
   });
   const listEl = $('msg-list');
@@ -512,10 +512,12 @@ function renderList() {
     const act = m.id === st.activeId ? ' active' : '';
     const codes = (m.codes || []).slice(0, 2);
     const badge = codes.length ? `<div class="code-badge">验证码 ${esc(codes[0])}</div>` : '';
+    const sender = m.sender || m.from || m.sender_email || m.from_email || '未知发件人';
+    const ts = m.received || m.time || '';
     return `<div class="msg-row${act}" data-id="${esc(m.id)}">
       <div class="msg-top">
-        <span class="msg-sender">${esc(m.from || m.from_email || '未知发件人')}</span>
-        <span class="msg-time">${esc(fmtTime(m.time))}</span>
+        <span class="msg-sender">${esc(sender)}</span>
+        <span class="msg-time">${esc(fmtTime(ts))}</span>
       </div>
       <div class="msg-subj">${esc(m.subject || '(无主题)')}</div>
       <div class="msg-prev">${esc(m.preview || '')}</div>
@@ -534,8 +536,11 @@ function renderReader() {
   $('reader-empty').style.display = 'none';
   $('reader-card').classList.add('show');
   $('r-subj').textContent = d.subject || '(无主题)';
-  $('r-from').textContent = '发件人：' + (d.from || '') + (d.from_email ? ` <${d.from_email}>` : '');
-  $('r-time').textContent = fmtTime(d.time);
+  const rSender = d.sender || d.from || '';
+  const rEmail = d.sender_email || d.from_email || '';
+  const rFromTxt = rEmail && rEmail !== rSender ? `${rSender} <${rEmail}>` : (rSender || rEmail);
+  $('r-from').textContent = '发件人：' + rFromTxt;
+  $('r-time').textContent = fmtTime(d.received || d.time || '');
 
   const chips = [];
   (d.codes || []).forEach(c => {
