@@ -1038,6 +1038,32 @@ class OutlookGroupClient:
             if not self.token_valid:
                 self._relogin()
 
+    def keepalive_refresh(self, min_ttl_seconds: int = 1500) -> bool:
+        """静默保活续期：剩余有效期不足 min_ttl_seconds 时用 refresh_token / Cookie 刷新并落盘。"""
+        with self._lock:
+            if self.token_exp > time.time() + max(60, int(min_ttl_seconds)):
+                return True
+            tenant = self.tenant or (
+                self.email.split("@", 1)[1].strip().lower() if "@" in self.email else "organizations"
+            )
+            if self.refresh_token:
+                try:
+                    creds = refresh_with_token(self.refresh_token, tenant=tenant)
+                    self._apply_auth(self.cookies, creds["token"], creds.get("claims"), creds.get("refresh_token"))
+                    self.save_cache()
+                    return True
+                except Exception:
+                    pass
+            if _has_ests_cookie(self.cookies):
+                try:
+                    creds = refresh_with_cookies(self.email, self.cookies, tenant=tenant)
+                    self._apply_auth(creds["cookies"], creds["token"], creds.get("claims"), creds.get("refresh_token"))
+                    self.save_cache()
+                    return True
+                except Exception:
+                    pass
+            return False
+
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
         timeout = kwargs.pop("timeout", 40)
         with self._lock:

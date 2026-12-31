@@ -47,6 +47,10 @@ TIMEOUT = int(os.getenv("TIMEOUT", "60000"))
 # 纯 HTTP 登录遇到特殊验证（如强制 MFA）时是否允许回退到 Playwright 浏览器
 ENABLE_BROWSER_FALLBACK = os.getenv("ENABLE_BROWSER_FALLBACK", "true").lower() == "true"
 
+# ── 自动恢复与后台保活 ────────────────────────────────────────
+AUTO_RESTORE = os.getenv("GROUP_MAIL_AUTO_RESTORE", "true").lower() == "true"
+KEEPALIVE_MINUTES = max(0, int(os.getenv("GROUP_MAIL_KEEPALIVE_MINUTES", "20")))
+
 
 def _find_chromium() -> str | None:
     home = pathlib.Path.home()

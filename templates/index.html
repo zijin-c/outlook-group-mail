@@ -1354,6 +1354,7 @@ const state = {
   authMode: 'login',
   mailboxes: [],
   activeMailbox: '',
+  restoring: false,
   cachedSessions: [],
   groups: [],
   group_id: '',
@@ -1545,9 +1546,12 @@ async function enterWorkspace(user) {
   }, 4500);
 }
 
+let restoreRetryCount = 0;
+
 function applySnapshot(snap) {
   state.mailboxes = snap.mailboxes || [];
   state.activeMailbox = snap.active_mailbox || '';
+  if (typeof snap.restoring === 'boolean') state.restoring = snap.restoring;
   state.groups = snap.groups || [];
   state.group_id = snap.group_id || '';
   state.auto_delete = !!snap.auto_delete;
@@ -1557,21 +1561,32 @@ function applySnapshot(snap) {
   renderMailHeader();
 }
 
-async function loadStatus() {
+async function loadStatus(isRetry = false) {
   const snap = await api('/api/status');
   if (!snap || snap.auth_required) return;
   applySnapshot(snap);
-  state.live = [];
-  state.archive = [];
-  state.openKey = '';
-  state.openDetail = null;
-  detailCache.clear();
-  renderReaderEmpty();
+  if (!isRetry) {
+    state.live = [];
+    state.archive = [];
+    state.openKey = '';
+    state.openDetail = null;
+    detailCache.clear();
+    renderReaderEmpty();
+  }
   if (state.activeMailbox && state.group_id) {
+    restoreRetryCount = 0;
+    loadCachedSessions();
     poll();
     loadGroupSubscription();
   } else {
     renderMessages();
+    if (snap.restoring && !state.mailboxes.length && restoreRetryCount < 12) {
+      restoreRetryCount += 1;
+      setTimeout(() => { if (state.user) loadStatus(true); }, 1500);
+    } else if (!snap.restoring) {
+      restoreRetryCount = 0;
+      loadCachedSessions();
+    }
   }
 }
 
@@ -1647,7 +1662,9 @@ function renderSidebar() {
   $('sb-active-hint').textContent = state.activeMailbox || '未连接邮箱';
   const mbList = $('mailbox-list');
   if (!state.mailboxes.length) {
-    mbList.innerHTML = '<div class="sb-empty">尚未连接 Outlook 邮箱，点右上角 + 添加</div>';
+    mbList.innerHTML = state.restoring
+      ? '<div class="sb-empty">正在自动恢复已保存的邮箱...</div>'
+      : '<div class="sb-empty">尚未连接 Outlook 邮箱，点右上角 + 添加</div>';
   } else {
     mbList.innerHTML = state.mailboxes.map(m => {
       const act = m.email === state.activeMailbox;
@@ -2172,7 +2189,15 @@ async function poll() {
       state.live = j.live || [];
       state.archive = j.archive || [];
       state.auto_delete = !!j.auto_delete;
-      if (j.token_exp) state.tokenExp = Number(j.token_exp);
+      if (j.token_exp) {
+        const nextExp = Number(j.token_exp);
+        state.tokenExp = nextExp;
+        const mbObj = state.mailboxes.find(m => m.email === reqMb);
+        if (mbObj && mbObj.token_exp !== nextExp) {
+          mbObj.token_exp = nextExp;
+          renderSidebar();
+        }
+      }
       renderMessages();
       const t = new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
       $('sync-msg').textContent = state.paused ? `已暂停（${t}）` : `已更新 ${t}`;

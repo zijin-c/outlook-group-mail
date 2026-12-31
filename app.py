@@ -65,12 +65,16 @@ class UserWorkspace:
     uid: int
     mailboxes: dict[str, MailboxSess] = field(default_factory=dict)
     active_email: str = ""
+    manually_disconnected: set = field(default_factory=set)
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 _workspaces: dict[int, UserWorkspace] = {}
 _jobs: dict[str, dict] = {}
 _auth_failures: dict[str, list[float]] = {}
+_restoring_uids: set[int] = set()
+_startup_restored_uids: set[int] = set()
+_keepalive_started = False
 _lock = threading.Lock()
 
 
@@ -354,6 +358,7 @@ def _run_login_job(
                     group_id=gid,
                 )
             ws.active_email = norm_email
+            ws.manually_disconnected.discard(norm_email)
         snap = _ws_snapshot(ws)
         snap["ok"] = True
         with _lock:
@@ -748,13 +753,141 @@ def api_admin_delete_user(target_id: int):
 
 
 # ── 用户隔离工作区 / 多邮箱管理 ─────────────────────────────────
+def _restore_user_mailboxes(uid: int) -> int:
+    uid = int(uid)
+    with _lock:
+        if uid in _restoring_uids:
+            return 0
+        _restoring_uids.add(uid)
+    restored = 0
+    try:
+        ws = _get_ws(uid)
+        sdir = users.user_session_dir(uid)
+        cached_list = OutlookGroupClient.list_cached_sessions(sdir)
+        for cs in cached_list:
+            em = str(cs.get("email") or "").strip().lower()
+            if not em:
+                continue
+            with ws.lock:
+                if em in ws.mailboxes or em in ws.manually_disconnected:
+                    continue
+            client = OutlookGroupClient.from_cache(em, session_dir=sdir, allow_refresh=True)
+            if client is None:
+                continue
+            try:
+                groups = client.get_groups()
+            except Exception:
+                groups = []
+            with ws.lock:
+                if em in ws.mailboxes or em in ws.manually_disconnected:
+                    continue
+                ws.mailboxes[em] = MailboxSess(
+                    client=client,
+                    email=em,
+                    groups=groups,
+                    group_id=(groups[0]["id"] if groups else ""),
+                )
+                if not ws.active_email:
+                    ws.active_email = em
+                restored += 1
+    except Exception:
+        pass
+    finally:
+        with _lock:
+            _restoring_uids.discard(uid)
+            _startup_restored_uids.add(uid)
+    return restored
+
+
+def _keepalive_tick() -> None:
+    try:
+        all_users = users.list_users()
+    except Exception:
+        return
+    for u in all_users:
+        uid = int(u["id"])
+        ws = _get_ws(uid)
+        sdir = users.user_session_dir(uid)
+        with ws.lock:
+            mounted = list(ws.mailboxes.values())
+            mounted_emails = set(ws.mailboxes.keys())
+            disconnected = set(ws.manually_disconnected)
+        for mb in mounted:
+            try:
+                mb.client.keepalive_refresh(min_ttl_seconds=1500)
+            except Exception:
+                pass
+        try:
+            cached_list = OutlookGroupClient.list_cached_sessions(sdir)
+        except Exception:
+            cached_list = []
+        need_restore = False
+        for cs in cached_list:
+            em = str(cs.get("email") or "").strip().lower()
+            if not em or em in mounted_emails:
+                continue
+            if config.AUTO_RESTORE and em not in disconnected:
+                need_restore = True
+            else:
+                try:
+                    c = OutlookGroupClient.from_cache(em, session_dir=sdir, allow_refresh=True)
+                    if c is not None:
+                        c.keepalive_refresh(min_ttl_seconds=1500)
+                except Exception:
+                    pass
+        if need_restore:
+            _restore_user_mailboxes(uid)
+
+
+def _start_keepalive_daemon() -> None:
+    global _keepalive_started
+    if os.getenv("GROUP_MAIL_DISABLE_DAEMON", "").lower() in ("1", "true"):
+        return
+    with _lock:
+        if _keepalive_started:
+            return
+        _keepalive_started = True
+
+    def _loop():
+        if config.AUTO_RESTORE:
+            try:
+                for u in users.list_users():
+                    _restore_user_mailboxes(int(u["id"]))
+            except Exception:
+                pass
+        if config.KEEPALIVE_MINUTES <= 0:
+            return
+        interval = max(60, config.KEEPALIVE_MINUTES * 60)
+        while True:
+            time.sleep(interval)
+            try:
+                _keepalive_tick()
+            except Exception:
+                pass
+
+    threading.Thread(target=_loop, daemon=True, name="ogm-keepalive").start()
+
+
 @app.route("/api/status")
 def api_status():
-    ws = _get_ws(int(g.user["id"]))
+    uid = int(g.user["id"])
+    ws = _get_ws(uid)
+    if config.AUTO_RESTORE:
+        with _lock:
+            should_restore = (
+                not ws.mailboxes
+                and uid not in _startup_restored_uids
+                and uid not in _restoring_uids
+            )
+        if should_restore:
+            threading.Thread(target=_restore_user_mailboxes, args=(uid,), daemon=True).start()
     req_mb = request.args.get("mailbox", "")
     if req_mb:
         _active_mailbox(ws, req_mb, set_active=True)
     snap = _ws_snapshot(ws)
+    with _lock:
+        snap["restoring"] = uid in _restoring_uids
+    snap["keepalive_minutes"] = config.KEEPALIVE_MINUTES
     snap["ok"] = True
     return jsonify(snap)
 
@@ -777,6 +910,7 @@ def api_delete_cached_session():
     norm_email = email.lower()
     ws = _get_ws(uid)
     with ws.lock:
+        ws.manually_disconnected.discard(norm_email)
         if norm_email in ws.mailboxes:
             ws.mailboxes.pop(norm_email, None)
         if ws.active_email == norm_email:
@@ -886,6 +1020,10 @@ def api_mailbox_disconnect():
         target = email or ws.active_email
         if target:
             ws.mailboxes.pop(target, None)
+            if delete_cache:
+                ws.manually_disconnected.discard(target)
+            else:
+                ws.manually_disconnected.add(target)
         if ws.active_email == target:
             ws.active_email = next(iter(ws.mailboxes), "")
     if target and delete_cache:
@@ -1542,6 +1680,7 @@ def v1_connect_mailbox():
                     client=client, email=norm_email, groups=groups, group_id=gid
                 )
             ws.active_email = norm_email
+            ws.manually_disconnected.discard(norm_email)
         return jsonify({
             "ok": True,
             "mailbox": norm_email,
@@ -2111,6 +2250,8 @@ def api_share_alias(token: str):
     except Exception:
         return jsonify({"ok": False, "error": "修改别名失败，请稍后重试"}), 500
 
+
+_start_keepalive_daemon()
 
 if __name__ == "__main__":
     app.run(host=config.HOST, port=config.PORT, debug=False, threaded=True)
