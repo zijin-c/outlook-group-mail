@@ -103,10 +103,10 @@ button,input{font-family:inherit;color:inherit}
 .icon-btn:hover{background:var(--hover);color:var(--text)}
 
 /* Main App */
-.app{display:none;flex-direction:column;height:100vh;overflow:hidden}
+.app{display:none;flex-direction:column;height:100vh;height:100dvh;overflow:hidden}
 .app.show{display:flex}
 .topbar{
-  display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  display:flex;align-items:center;gap:12px;flex-wrap:nowrap;
   padding:12px 18px;background:var(--sidebar);
   backdrop-filter:blur(22px) saturate(180%);-webkit-backdrop-filter:blur(22px) saturate(180%);
   border-bottom:.5px solid var(--line);flex-shrink:0;
@@ -120,15 +120,19 @@ button,input{font-family:inherit;color:inherit}
 }
 .brand-meta{min-width:0}
 .brand-title{font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.brand-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:1px;font-size:11.5px;color:var(--muted)}
+.brand-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;font-size:11.5px;color:var(--muted)}
+.email-bar{display:flex;align-items:center;gap:6px;min-width:0;max-width:52%}
 .email-pill{
-  display:inline-flex;align-items:center;gap:6px;
-  padding:5px 10px 5px 12px;border-radius:999px;
+  display:flex;align-items:center;gap:6px;flex:1;min-width:0;
+  padding:4px 4px 4px 12px;border-radius:999px;
   background:var(--surface);border:.5px solid var(--line);
   font-family:var(--mono);font-size:12.5px;font-weight:600;max-width:100%;
 }
-.email-pill .addr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
-.top-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.email-pill .addr{
+  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  max-width:280px;cursor:pointer;
+}
+.top-icons{display:flex;align-items:center;gap:4px;flex-shrink:0}
 .tag{
   display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;
   font-size:10.5px;font-weight:600;background:var(--inset);color:var(--text-2);
@@ -234,14 +238,35 @@ button,input{font-family:inherit;color:inherit}
 
 .mobile-back{display:none}
 @media (max-width:860px){
+  .topbar{
+    flex-wrap:wrap;gap:8px 10px;
+    padding:max(10px,env(safe-area-inset-top)) 14px 10px;
+  }
+  .brand{order:1;flex:1;min-width:0;gap:8px}
+  .squircle{width:30px;height:30px;border-radius:9px}
+  .brand-title{font-size:14px}
+  .brand-sub{margin-top:1px;gap:4px}
+  .top-icons{order:2;flex-shrink:0;gap:2px}
+  .email-bar{order:3;flex:1 0 100%;width:100%;max-width:none}
+  .email-pill{padding:4px 4px 4px 12px}
+  .email-pill .addr{max-width:none;font-size:12px}
+  .email-pill .btn-sm{height:28px;padding:0 11px;font-size:12px}
   .panes{grid-template-columns:1fr;position:relative}
+  .search-box input,.gate-inp{font-size:16px;height:38px}
   .reader-pane{
     display:none;position:fixed;inset:0;z-index:120;background:var(--surface);
   }
   .reader-pane.mobile-open{display:flex}
+  .reader-tb{
+    padding:max(10px,env(safe-area-inset-top)) 12px 10px;
+    gap:6px;flex-wrap:nowrap;
+  }
+  .reader-tb .btn-sm{padding:0 9px;font-size:12px;height:28px}
+  .reader-tb .seg button{padding:0 9px;height:24px;font-size:11.5px}
+  .reader-head{padding:14px 14px 10px}
+  .reader-subj{font-size:16.5px}
+  .reader-body{padding:14px 14px calc(18px + env(safe-area-inset-bottom))}
   .mobile-back{display:inline-flex}
-  .email-pill .addr{max-width:180px}
-  .topbar{padding:10px 12px}
 }
 </style>
 </head>
@@ -295,13 +320,15 @@ button,input{font-family:inherit;color:inherit}
       </div>
     </div>
 
-    <div class="email-pill" id="email-pill" style="display:none">
-      <span class="addr" id="sh-email">—</span>
-      <button class="btn btn-primary btn-pill btn-sm" id="btn-copy-addr" type="button">复制邮箱</button>
+    <div class="email-bar" id="email-bar" style="display:none">
+      <div class="email-pill" id="email-pill">
+        <span class="addr" id="sh-email" title="点击复制组邮箱地址">—</span>
+        <button class="btn btn-primary btn-pill btn-sm" id="btn-copy-addr" type="button">复制</button>
+      </div>
+      <button class="btn btn-sm btn-pill" id="btn-rand-alias" type="button" style="display:none;flex-shrink:0">换别名</button>
     </div>
 
-    <div class="top-actions">
-      <button class="btn btn-sm btn-pill" id="btn-rand-alias" type="button" style="display:none">随机换别名</button>
+    <div class="top-icons">
       <button class="icon-btn" id="btn-refresh" type="button" title="刷新邮件">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
@@ -344,7 +371,7 @@ button,input{font-family:inherit;color:inherit}
       <div class="reader-card" id="reader-card">
         <div class="reader-tb">
           <div style="display:flex;align-items:center;gap:8px">
-            <button class="btn btn-sm mobile-back" id="btn-back" type="button">返回列表</button>
+            <button class="btn btn-sm mobile-back" id="btn-back" type="button">返回</button>
             <div class="seg">
               <button type="button" class="active" data-mode="text">纯文本</button>
               <button type="button" data-mode="html">HTML 预览</button>
@@ -581,7 +608,7 @@ async function pollMessages() {
   $('offline-banner').classList.remove('show');
   if (data.group_email) {
     $('sh-email').textContent = data.group_email;
-    $('email-pill').style.display = 'inline-flex';
+    $('email-bar').style.display = 'flex';
   }
   st.messages = Array.isArray(data.messages) ? data.messages : [];
   dot.className = st.paused ? 'sync-dot paused' : 'sync-dot';
@@ -608,7 +635,7 @@ async function loadInfo() {
   document.title = (data.title || '分享收件箱') + ' · Outlook 组邮箱';
   if (data.group_email) {
     $('sh-email').textContent = data.group_email;
-    $('email-pill').style.display = 'inline-flex';
+    $('email-bar').style.display = 'flex';
   }
   if (data.expires_at > 0) {
     $('sh-exp-tag').textContent = fmtExpiry(data.expires_at);
@@ -664,6 +691,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btn-unlock').addEventListener('click', unlock);
   $('gate-pass').addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
   $('btn-copy-addr').addEventListener('click', () => copyText($('sh-email').textContent, '已复制组邮箱地址'));
+  $('sh-email').addEventListener('click', () => copyText($('sh-email').textContent, '已复制组邮箱地址'));
   $('btn-refresh').addEventListener('click', () => { pollMessages(); toast('正在刷新'); });
   $('btn-pause').addEventListener('click', () => {
     st.paused = !st.paused;
