@@ -227,6 +227,8 @@ _PUBLIC_API_PATHS = {
 def _require_panel_auth():
     if not request.path.startswith("/api/"):
         return None
+    if request.path.startswith("/api/share/"):
+        return None
     if request.path in _PUBLIC_API_PATHS:
         g.user = _current_user()
         return None
@@ -956,6 +958,7 @@ def api_delete_group():
             return jsonify({"ok": False, "error": "缺少组 ID"}), 400
         try:
             mb.client.delete_group(gid)
+            users.delete_shares_for_group(int(g.user["id"]), mb.email, gid)
             mb.groups = [grp for grp in mb.groups if grp.get("id") != gid]
             mb.archive = [a for a in mb.archive if a.get("group_id") != gid]
             if mb.group_id == gid:
@@ -988,6 +991,7 @@ def api_set_email():
             updated_email = res.get("email") or ""
             mb.groups = [dict(g) for g in (mb.client._groups or mb.groups)]
             if updated_email:
+                users.update_share_group_email(int(g.user["id"]), mb.email, group_id, updated_email)
                 for grp in mb.groups:
                     if grp.get("id") == group_id:
                         grp["email"] = updated_email
@@ -1616,6 +1620,7 @@ def v1_set_group_alias():
             updated_email = res.get("email") or ""
             mb.groups = [dict(x) for x in (mb.client._groups or mb.groups)]
             if updated_email:
+                users.update_share_group_email(uid, mb.email, gid, updated_email)
                 for x in mb.groups:
                     if x.get("id") == gid:
                         x["email"] = updated_email
@@ -1642,6 +1647,7 @@ def v1_delete_group():
         gid = grp["id"]
         with mb.lock:
             mb.client.delete_group(gid)
+            users.delete_shares_for_group(uid, mb.email, gid)
             mb.groups = [x for x in mb.groups if x.get("id") != gid]
             mb.archive = [a for a in mb.archive if a.get("group_id") != gid]
             if mb.group_id == gid:
@@ -1824,6 +1830,286 @@ def v1_delete_message():
         return jsonify({"ok": True, "mailbox": mb.email, "group_id": gid, "deleted_id": mid})
     except OutlookApiError as e:
         return jsonify({"ok": False, "error": str(e)}), 400
+
+
+# ── 组邮箱分享管理（需登录） & 公开分享收件箱（/s/<token>） ────────
+def _share_public_dict(s: dict) -> dict:
+    out = dict(s)
+    out.pop("passcode_hash", None)
+    out["url_path"] = f"/s/{s['token']}"
+    return out
+
+
+def _share_is_unlocked(share: dict) -> bool:
+    if not share.get("has_passcode"):
+        return True
+    unlocked_map = session.get("share_unlocked") or {}
+    if not isinstance(unlocked_map, dict):
+        return False
+    expected = str(share.get("passcode_hash") or "")[:24]
+    return bool(expected and unlocked_map.get(share["token"]) == expected)
+
+
+def _require_share(token: str, need_unlock: bool = True):
+    share = users.get_share_by_token(token, include_secret=True)
+    if not share:
+        return None, (jsonify({"ok": False, "error": "分享链接不存在或已被撤销", "gone": True}), 404)
+    if share.get("expired"):
+        return None, (jsonify({"ok": False, "error": "该分享链接已过期", "expired": True}), 410)
+    if need_unlock and not _share_is_unlocked(share):
+        return None, (jsonify({"ok": False, "error": "请输入访问密码", "passcode_required": True}), 401)
+    return share, None
+
+
+def _resolve_share_runtime(share: dict) -> tuple[MailboxSess, dict]:
+    try:
+        mb = _v1_resolve_mailbox(int(share["owner_uid"]), str(share["mailbox"]))
+    except OutlookApiError:
+        raise OutlookApiError("分享者邮箱当前离线或会话已失效，请联系分享者重新连接")
+    except Exception:
+        raise OutlookApiError("分享者邮箱当前暂不可用，请稍后再试")
+    try:
+        grp = _v1_resolve_group(mb, group_id=str(share["group_id"]))
+    except OutlookApiError:
+        raise OutlookApiError("该组邮箱已不存在或已被删除")
+    live_email = str(grp.get("email") or "").strip()
+    if live_email and live_email != str(share.get("group_email") or ""):
+        users.update_share_group_email(
+            int(share["owner_uid"]), str(share["mailbox"]), str(share["group_id"]), live_email
+        )
+        share["group_email"] = live_email
+    return mb, grp
+
+
+@app.route("/api/shares", methods=["GET"])
+def api_list_shares():
+    uid = int(g.user["id"])
+    mailbox = str(request.args.get("mailbox") or "").strip().lower()
+    group_id = str(request.args.get("group_id") or "").strip()
+    shares = [_share_public_dict(s) for s in users.list_shares(uid, mailbox=mailbox, group_id=group_id)]
+    return jsonify({"ok": True, "shares": shares})
+
+
+@app.route("/api/shares", methods=["POST"])
+def api_create_share():
+    uid = int(g.user["id"])
+    data = request.get_json(silent=True) or {}
+    req_mb = str(data.get("mailbox") or "").strip().lower()
+    req_gid = str(data.get("group_id") or "").strip()
+    ws = _get_ws(uid)
+    mb = _active_mailbox(ws, req_mb)
+    if not mb:
+        try:
+            mb = _v1_resolve_mailbox(uid, req_mb)
+        except OutlookApiError as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+    try:
+        grp = _v1_resolve_group(mb, group_id=req_gid)
+    except OutlookApiError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    try:
+        expires_in = int(data.get("expires_in") or 0)
+    except (TypeError, ValueError):
+        expires_in = 0
+    if expires_in < 0:
+        expires_in = 0
+    try:
+        created = users.create_share(
+            owner_uid=uid,
+            mailbox=mb.email,
+            group_id=str(grp.get("id") or ""),
+            group_email=str(grp.get("email") or ""),
+            group_name=str(grp.get("display_name") or ""),
+            label=str(data.get("label") or "").strip(),
+            passcode=str(data.get("passcode") or "").strip(),
+            allow_delete=bool(data.get("allow_delete", False)),
+            allow_alias=bool(data.get("allow_alias", False)),
+            expires_in=expires_in,
+        )
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    return jsonify({"ok": True, "share": _share_public_dict(created)})
+
+
+@app.route("/api/shares/<int:share_id>", methods=["DELETE"])
+def api_delete_share(share_id: int):
+    uid = int(g.user["id"])
+    deleted = users.delete_share(uid, share_id)
+    if not deleted:
+        return jsonify({"ok": False, "error": "分享链接不存在"}), 404
+    return jsonify({"ok": True})
+
+
+@app.route("/s/<token>")
+def share_page(token: str):
+    return render_template("share.html", share_token=token)
+
+
+@app.route("/api/share/<token>/info", methods=["GET"])
+def api_share_info(token: str):
+    share, err = _require_share(token, need_unlock=False)
+    if err:
+        return err
+    unlocked = _share_is_unlocked(share)
+    if not unlocked:
+        return jsonify({
+            "ok": True,
+            "unlocked": False,
+            "has_passcode": True,
+            "title": share.get("label") or "加密分享收件箱",
+            "expires_at": share.get("expires_at") or 0,
+        })
+    live_email = str(share.get("group_email") or "")
+    live_name = str(share.get("group_name") or "")
+    offline_error = ""
+    try:
+        _, grp = _resolve_share_runtime(share)
+        live_email = str(grp.get("email") or live_email)
+        live_name = str(grp.get("display_name") or live_name)
+    except OutlookApiError as e:
+        offline_error = str(e)
+    return jsonify({
+        "ok": True,
+        "unlocked": True,
+        "has_passcode": bool(share.get("has_passcode")),
+        "title": share.get("label") or live_name or live_email or "分享收件箱",
+        "group_name": live_name,
+        "group_email": live_email,
+        "allow_delete": bool(share.get("allow_delete")),
+        "allow_alias": bool(share.get("allow_alias")),
+        "expires_at": share.get("expires_at") or 0,
+        "offline_error": offline_error,
+    })
+
+
+@app.route("/api/share/<token>/unlock", methods=["POST"])
+def api_share_unlock(token: str):
+    share, err = _require_share(token, need_unlock=False)
+    if err:
+        return err
+    if not share.get("has_passcode"):
+        return jsonify({"ok": True})
+    ip = _client_ip()
+    retry_after = _check_rate_limit(ip)
+    if retry_after > 0:
+        return jsonify({"ok": False, "error": f"尝试次数过多，请 {retry_after} 秒后再试"}), 429
+    data = request.get_json(silent=True) or {}
+    passcode = str(data.get("passcode") or "")
+    if not users.verify_share_passcode(share, passcode):
+        left = _record_failure(ip)
+        msg = "访问密码错误" if left > 0 else "访问密码错误次数过多，请稍后再试"
+        return jsonify({"ok": False, "error": msg}), 401
+    _clear_failures(ip)
+    unlocked_map = dict(session.get("share_unlocked") or {})
+    if len(unlocked_map) > 50:
+        unlocked_map.clear()
+    unlocked_map[share["token"]] = str(share.get("passcode_hash") or "")[:24]
+    session["share_unlocked"] = unlocked_map
+    session.permanent = True
+    return jsonify({"ok": True})
+
+
+@app.route("/api/share/<token>/messages", methods=["GET"])
+def api_share_messages(token: str):
+    share, err = _require_share(token, need_unlock=True)
+    if err:
+        return err
+    try:
+        mb, grp = _resolve_share_runtime(share)
+        gid = str(grp["id"])
+        with mb.lock:
+            msgs = mb.client.list_messages(gid, top=30)
+        return jsonify({
+            "ok": True,
+            "group_email": str(grp.get("email") or ""),
+            "group_name": str(grp.get("display_name") or ""),
+            "messages": [_summary(m) for m in msgs],
+        })
+    except OutlookApiError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except Exception:
+        return jsonify({"ok": False, "error": "拉取邮件失败，请稍后重试"}), 500
+
+
+@app.route("/api/share/<token>/message", methods=["GET"])
+def api_share_message(token: str):
+    share, err = _require_share(token, need_unlock=True)
+    if err:
+        return err
+    mid = str(request.args.get("id") or "").strip()
+    if not mid:
+        return jsonify({"ok": False, "error": "缺少邮件 ID"}), 400
+    try:
+        mb, grp = _resolve_share_runtime(share)
+        gid = str(grp["id"])
+        with mb.lock:
+            detail = mb.client.get_message(gid, mid)
+        return jsonify({"ok": True, "message": _detail_item(detail)})
+    except OutlookApiError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except Exception:
+        return jsonify({"ok": False, "error": "读取邮件失败，请稍后重试"}), 500
+
+
+@app.route("/api/share/<token>/delete", methods=["POST"])
+def api_share_delete(token: str):
+    share, err = _require_share(token, need_unlock=True)
+    if err:
+        return err
+    if not share.get("allow_delete"):
+        return jsonify({"ok": False, "error": "该分享未开启删除邮件权限"}), 403
+    data = request.get_json(silent=True) or {}
+    mid = str(data.get("id") or "").strip()
+    if not mid:
+        return jsonify({"ok": False, "error": "缺少邮件 ID"}), 400
+    try:
+        mb, grp = _resolve_share_runtime(share)
+        gid = str(grp["id"])
+        with mb.lock:
+            mb.client.delete_message(gid, mid)
+        return jsonify({"ok": True})
+    except OutlookApiError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except Exception:
+        return jsonify({"ok": False, "error": "删除邮件失败，请稍后重试"}), 500
+
+
+@app.route("/api/share/<token>/alias", methods=["POST"])
+def api_share_alias(token: str):
+    share, err = _require_share(token, need_unlock=True)
+    if err:
+        return err
+    if not share.get("allow_alias"):
+        return jsonify({"ok": False, "error": "该分享未开启修改别名权限"}), 403
+    data = request.get_json(silent=True) or {}
+    raw_alias = str(data.get("alias") or "").strip()
+    if not raw_alias or raw_alias.lower() == "random":
+        raw_alias = generate_random_alias("mjustu", 10)
+    try:
+        mb, grp = _resolve_share_runtime(share)
+        gid = str(grp["id"])
+        with mb.lock:
+            res = mb.client.set_group_email(gid, raw_alias)
+            updated_email = str(res.get("email") or "").strip()
+            mb.groups = [dict(x) for x in (mb.client._groups or mb.groups)]
+            if updated_email:
+                for x in mb.groups:
+                    if x.get("id") == gid:
+                        x["email"] = updated_email
+                        break
+        if updated_email:
+            users.update_share_group_email(
+                int(share["owner_uid"]), str(share["mailbox"]), gid, updated_email
+            )
+        return jsonify({
+            "ok": True,
+            "email": updated_email,
+            "unchanged": bool(res.get("unchanged")),
+        })
+    except OutlookApiError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except Exception:
+        return jsonify({"ok": False, "error": "修改别名失败，请稍后重试"}), 500
 
 
 if __name__ == "__main__":

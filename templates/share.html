@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>分享收件箱 · Outlook 组邮箱</title>
+<style>
+:root{
+  --bg:#f2f2f7;
+  --surface:#ffffff;
+  --sidebar:rgba(248,248,250,.88);
+  --inset:#f2f2f7;
+  --hover:rgba(0,0,0,.045);
+  --selected:rgba(0,122,255,.11);
+  --line:rgba(60,60,67,.13);
+  --text:#1c1c1e;
+  --text-2:#3a3a3c;
+  --muted:#8e8e93;
+  --blue:#007aff;
+  --blue-hover:#0062cc;
+  --blue-soft:rgba(0,122,255,.12);
+  --green:#28a745;
+  --green-soft:rgba(52,199,89,.13);
+  --red:#ff3b30;
+  --red-soft:rgba(255,59,48,.12);
+  --amber:#d97706;
+  --amber-soft:rgba(245,158,11,.14);
+  --shadow:0 12px 36px rgba(0,0,0,.08);
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+}
+html[data-theme="dark"]{
+  --bg:#0b0b0f;
+  --surface:#1c1c1e;
+  --sidebar:rgba(28,28,30,.9);
+  --inset:#2c2c2e;
+  --hover:rgba(255,255,255,.07);
+  --selected:rgba(10,132,255,.22);
+  --line:rgba(255,255,255,.12);
+  --text:#f5f5f7;
+  --text-2:#d1d1d6;
+  --muted:#8e8e93;
+  --blue:#0a84ff;
+  --blue-hover:#409cff;
+  --blue-soft:rgba(10,132,255,.18);
+  --green:#30d158;
+  --green-soft:rgba(48,209,88,.18);
+  --red:#ff453a;
+  --red-soft:rgba(255,69,58,.18);
+  --amber:#fbbf24;
+  --amber-soft:rgba(251,191,36,.16);
+  --shadow:0 18px 44px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;height:100%;font-family:var(--sans);background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+button,input{font-family:inherit;color:inherit}
+
+/* Centered Gate / Error Cards */
+.gate-wrap{
+  min-height:100vh;display:none;align-items:center;justify-content:center;padding:24px;
+  background:radial-gradient(circle at 20% 10%,var(--blue-soft),transparent 45%),var(--bg);
+}
+.gate-wrap.show{display:flex}
+.gate-card{
+  width:100%;max-width:390px;background:var(--surface);border:.5px solid var(--line);
+  border-radius:22px;padding:30px 26px;box-shadow:var(--shadow);text-align:center;
+}
+.gate-icon{
+  width:52px;height:52px;margin:0 auto 14px;border-radius:16px;
+  background:var(--blue-soft);color:var(--blue);
+  display:flex;align-items:center;justify-content:center;
+}
+.gate-icon.err{background:var(--red-soft);color:var(--red)}
+.gate-card h1{margin:0 0 6px;font-size:19px;font-weight:700;letter-spacing:-.02em}
+.gate-card p{margin:0 0 18px;font-size:13px;color:var(--muted);line-height:1.5}
+.gate-inp{
+  width:100%;height:42px;border-radius:12px;border:.5px solid var(--line);background:var(--inset);
+  padding:0 14px;font-size:14px;outline:none;text-align:center;margin-bottom:10px;
+}
+.gate-inp:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
+.gate-err{font-size:12.5px;color:var(--red);min-height:18px;margin-top:8px}
+
+/* Shared Buttons */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:36px;padding:0 14px;border-radius:10px;border:.5px solid var(--line);
+  background:var(--surface);color:var(--text);font-size:13px;font-weight:600;cursor:pointer;
+  transition:all .14s;white-space:nowrap;
+}
+.btn:hover:not(:disabled){background:var(--hover)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn-primary{background:var(--blue);border-color:transparent;color:#fff}
+.btn-primary:hover:not(:disabled){background:var(--blue-hover)}
+.btn-danger{background:var(--red-soft);border-color:transparent;color:var(--red)}
+.btn-danger:hover:not(:disabled){background:var(--red);color:#fff}
+.btn-pill{border-radius:999px}
+.btn-sm{height:30px;padding:0 11px;font-size:12px}
+.icon-btn{
+  width:32px;height:32px;border-radius:8px;border:none;background:transparent;
+  color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+  transition:background .14s,color .14s;flex-shrink:0;
+}
+.icon-btn:hover{background:var(--hover);color:var(--text)}
+
+/* Main App */
+.app{display:none;flex-direction:column;height:100vh;overflow:hidden}
+.app.show{display:flex}
+.topbar{
+  display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  padding:12px 18px;background:var(--sidebar);
+  backdrop-filter:blur(22px) saturate(180%);-webkit-backdrop-filter:blur(22px) saturate(180%);
+  border-bottom:.5px solid var(--line);flex-shrink:0;
+}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.squircle{
+  width:34px;height:34px;border-radius:10px;flex-shrink:0;
+  background:linear-gradient(145deg,#0a84ff,#0055d4);
+  display:flex;align-items:center;justify-content:center;
+  box-shadow:0 4px 12px rgba(0,122,255,.28);
+}
+.brand-meta{min-width:0}
+.brand-title{font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.brand-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:1px;font-size:11.5px;color:var(--muted)}
+.email-pill{
+  display:inline-flex;align-items:center;gap:6px;
+  padding:5px 10px 5px 12px;border-radius:999px;
+  background:var(--surface);border:.5px solid var(--line);
+  font-family:var(--mono);font-size:12.5px;font-weight:600;max-width:100%;
+}
+.email-pill .addr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.top-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tag{
+  display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;
+  font-size:10.5px;font-weight:600;background:var(--inset);color:var(--text-2);
+}
+.tag.green{background:var(--green-soft);color:var(--green)}
+.tag.amber{background:var(--amber-soft);color:var(--amber)}
+
+.offline-banner{
+  display:none;padding:9px 18px;background:var(--amber-soft);color:var(--amber);
+  font-size:12.5px;font-weight:500;border-bottom:.5px solid var(--line);text-align:center;
+}
+.offline-banner.show{display:block}
+
+/* Split Content */
+.panes{flex:1;min-height:0;display:grid;grid-template-columns:360px 1fr;overflow:hidden}
+.list-pane{
+  display:flex;flex-direction:column;min-height:0;
+  border-right:.5px solid var(--line);background:var(--surface);
+}
+.list-tools{padding:10px 12px;border-bottom:.5px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.search-box{position:relative;display:flex;align-items:center}
+.search-box svg{position:absolute;left:10px;color:var(--muted);pointer-events:none}
+.search-box input{
+  width:100%;height:33px;border-radius:10px;border:none;background:var(--inset);
+  padding:0 30px 0 32px;font-size:13px;outline:none;
+}
+.search-box input:focus{box-shadow:0 0 0 3px var(--blue-soft)}
+.search-clear{
+  position:absolute;right:7px;width:20px;height:20px;border:none;border-radius:999px;
+  background:transparent;color:var(--muted);display:none;align-items:center;justify-content:center;cursor:pointer;
+}
+.search-clear.show{display:inline-flex}
+.search-clear:hover{background:var(--hover);color:var(--text)}
+.sync-row{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);padding:0 2px}
+.sync-dot{width:7px;height:7px;border-radius:50%;background:var(--green);flex-shrink:0}
+.sync-dot.paused{background:var(--muted)}
+.sync-dot.err{background:var(--red)}
+.link-btn{border:none;background:transparent;color:var(--blue);font-size:11.5px;font-weight:600;cursor:pointer;margin-left:auto;padding:2px 4px}
+
+.msg-list{flex:1;min-height:0;overflow-y:auto;padding:6px 8px}
+.msg-row{
+  padding:11px 12px;border-radius:12px;cursor:pointer;
+  transition:background .13s;margin-bottom:2px;position:relative;
+}
+.msg-row:hover{background:var(--hover)}
+.msg-row.active{background:var(--selected)}
+.msg-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.msg-sender{font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.msg-time{font-size:11px;color:var(--muted);white-space:nowrap;flex-shrink:0}
+.msg-subj{font-size:12.5px;font-weight:500;color:var(--text-2);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.msg-prev{font-size:12px;color:var(--muted);margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.4}
+.code-badge{
+  display:inline-flex;align-items:center;gap:4px;margin-top:6px;
+  padding:2px 8px;border-radius:999px;background:var(--green-soft);color:var(--green);
+  font-family:var(--mono);font-size:11.5px;font-weight:700;
+}
+.empty{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;padding:36px 24px;color:var(--muted);gap:8px;
+}
+.empty .t1{font-size:15px;font-weight:600;color:var(--text-2)}
+.empty .t2{font-size:12.5px;max-width:290px;line-height:1.5}
+
+/* Reader Pane */
+.reader-pane{display:flex;flex-direction:column;min-height:0;background:var(--bg);overflow:hidden}
+.reader-card{display:none;flex-direction:column;flex:1;min-height:0;background:var(--surface)}
+.reader-card.show{display:flex}
+.reader-tb{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:10px 16px;border-bottom:.5px solid var(--line);flex-shrink:0;
+}
+.seg{display:inline-flex;padding:2px;border-radius:9px;background:var(--inset)}
+.seg button{
+  height:26px;padding:0 11px;border:none;border-radius:7px;background:transparent;
+  font-size:12px;font-weight:600;color:var(--text-2);cursor:pointer;
+}
+.seg button.active{background:var(--surface);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.reader-head{padding:16px 20px 12px;border-bottom:.5px solid var(--line);flex-shrink:0}
+.reader-subj{font-size:18px;font-weight:700;letter-spacing:-.02em;line-height:1.35;word-break:break-word}
+.reader-meta{margin-top:6px;font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px 14px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.otp-chip{
+  display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:10px;
+  background:var(--green-soft);color:var(--green);border:none;
+  font-family:var(--mono);font-size:14px;font-weight:700;cursor:pointer;
+}
+.otp-chip:hover{filter:brightness(.95)}
+.vlink-chip{
+  display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:10px;
+  background:var(--blue-soft);color:var(--blue);text-decoration:none;
+  font-size:12.5px;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.reader-body{flex:1;min-height:0;overflow:auto;padding:18px 20px}
+.reader-text{white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.65;color:var(--text-2);margin:0}
+.reader-frame{width:100%;height:100%;min-height:360px;border:none;background:#fff;border-radius:10px}
+
+.toast{
+  position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(16px);
+  padding:9px 16px;border-radius:999px;background:rgba(28,28,30,.92);color:#fff;
+  font-size:13px;font-weight:500;opacity:0;pointer-events:none;transition:all .2s;z-index:200;
+}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+.mobile-back{display:none}
+@media (max-width:860px){
+  .panes{grid-template-columns:1fr;position:relative}
+  .reader-pane{
+    display:none;position:fixed;inset:0;z-index:120;background:var(--surface);
+  }
+  .reader-pane.mobile-open{display:flex}
+  .mobile-back{display:inline-flex}
+  .email-pill .addr{max-width:180px}
+  .topbar{padding:10px 12px}
+}
+</style>
+</head>
+<body>
+
+<!-- Error / Expired Card -->
+<div class="gate-wrap" id="view-error">
+  <div class="gate-card">
+    <div class="gate-icon err">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+      </svg>
+    </div>
+    <h1 id="err-title">链接不可用</h1>
+    <p id="err-desc">该分享链接不存在或已被撤销。</p>
+  </div>
+</div>
+
+<!-- Passcode Gate -->
+<div class="gate-wrap" id="view-gate">
+  <div class="gate-card">
+    <div class="gate-icon">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+      </svg>
+    </div>
+    <h1 id="gate-title">加密分享收件箱</h1>
+    <p>请输入访问密码以查看该组邮箱收到的邮件</p>
+    <input class="gate-inp" type="password" id="gate-pass" placeholder="输入访问密码" autocomplete="off">
+    <button class="btn btn-primary btn-pill" id="btn-unlock" style="width:100%;height:40px">进入收件箱</button>
+    <div class="gate-err" id="gate-err"></div>
+  </div>
+</div>
+
+<!-- Main Shared Inbox -->
+<div class="app" id="view-app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="squircle" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+          <rect x="2" y="4" width="20" height="16" rx="3" fill="#fff"/>
+          <path d="m3 6.5 9 6.5 9-6.5" stroke="#007aff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        </svg>
+      </div>
+      <div class="brand-meta">
+        <div class="brand-title" id="sh-title">分享收件箱</div>
+        <div class="brand-sub">
+          <span class="tag green">独立分享收件箱</span>
+          <span class="tag" id="sh-exp-tag" style="display:none"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="email-pill" id="email-pill" style="display:none">
+      <span class="addr" id="sh-email">—</span>
+      <button class="btn btn-primary btn-pill btn-sm" id="btn-copy-addr" type="button">复制邮箱</button>
+    </div>
+
+    <div class="top-actions">
+      <button class="btn btn-sm btn-pill" id="btn-rand-alias" type="button" style="display:none">随机换别名</button>
+      <button class="icon-btn" id="btn-refresh" type="button" title="刷新邮件">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="btn-theme" type="button" title="切换深浅色"></button>
+    </div>
+  </header>
+
+  <div class="offline-banner" id="offline-banner"></div>
+
+  <div class="panes">
+    <aside class="list-pane">
+      <div class="list-tools">
+        <div class="search-box">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input type="text" id="search-inp" placeholder="搜索主题、发件人或验证码" autocomplete="off">
+          <button type="button" class="search-clear" id="btn-clear-search" title="清空搜索">×</button>
+        </div>
+        <div class="sync-row">
+          <span class="sync-dot" id="sync-dot"></span>
+          <span id="sync-text">等待加载...</span>
+          <button class="link-btn" id="btn-pause" type="button">暂停</button>
+        </div>
+      </div>
+      <div class="msg-list" id="msg-list"></div>
+      <div class="empty" id="list-empty" style="display:none">
+        <div class="t1">暂时没有邮件</div>
+        <div class="t2">复制上方组邮箱地址去接收邮件，本页每 5 秒自动刷新</div>
+      </div>
+    </aside>
+
+    <main class="reader-pane" id="reader-pane">
+      <div class="empty" id="reader-empty">
+        <div class="t1">未选择邮件</div>
+        <div class="t2">点击左侧邮件查看完整正文、一键复制验证码或打开验证链接</div>
+      </div>
+      <div class="reader-card" id="reader-card">
+        <div class="reader-tb">
+          <div style="display:flex;align-items:center;gap:8px">
+            <button class="btn btn-sm mobile-back" id="btn-back" type="button">返回列表</button>
+            <div class="seg">
+              <button type="button" class="active" data-mode="text">纯文本</button>
+              <button type="button" data-mode="html">HTML 预览</button>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button class="btn btn-sm" id="btn-copy-body" type="button">复制正文</button>
+            <button class="btn btn-sm btn-danger" id="btn-del-msg" type="button" style="display:none">删除</button>
+          </div>
+        </div>
+        <div class="reader-head">
+          <div class="reader-subj" id="r-subj">—</div>
+          <div class="reader-meta">
+            <span id="r-from"></span>
+            <span id="r-time"></span>
+          </div>
+          <div class="chips" id="r-chips"></div>
+        </div>
+        <div class="reader-body">
+          <pre class="reader-text" id="r-text"></pre>
+          <iframe class="reader-frame" id="r-frame" sandbox="" referrerpolicy="no-referrer" style="display:none"></iframe>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const SHARE_TOKEN = {{ share_token | tojson }};
+const LS_THEME = 'ogm_theme';
+const SUN_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+const MOON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const safeUrl = u => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '';
+
+let st = {
+  info: null,
+  messages: [],
+  activeId: '',
+  detail: null,
+  viewMode: 'text',
+  search: '',
+  paused: false,
+  timer: null,
+};
+
+let toastTimer = null;
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 1900);
+}
+
+async function copyText(text, label = '已复制') {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label);
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast(label);
+  }
+}
+
+function applyTheme(theme) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
+  $('btn-theme').innerHTML = t === 'dark' ? SUN_SVG : MOON_SVG;
+  try { localStorage.setItem(LS_THEME, t); } catch (e) {}
+}
+
+function fmtTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso).slice(0, 16);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  }
+  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function fmtExpiry(ts) {
+  if (!ts || ts <= 0) return '永久有效';
+  const diff = ts - Date.now() / 1000;
+  if (diff <= 0) return '已过期';
+  if (diff < 3600) return `${Math.ceil(diff / 60)} 分钟后过期`;
+  if (diff < 86400) return `${Math.ceil(diff / 3600)} 小时后过期`;
+  return `${Math.ceil(diff / 86400)} 天后过期`;
+}
+
+function showView(name) {
+  $('view-error').classList.toggle('show', name === 'error');
+  $('view-gate').classList.toggle('show', name === 'gate');
+  $('view-app').classList.toggle('show', name === 'app');
+}
+
+function showError(title, desc) {
+  $('err-title').textContent = title;
+  $('err-desc').textContent = desc;
+  clearInterval(st.timer);
+  showView('error');
+}
+
+async function fetchJson(url, opts = {}) {
+  const r = await fetch(url, opts);
+  const j = await r.json().catch(() => ({ ok: false, error: '响应异常' }));
+  return { status: r.status, data: j };
+}
+
+function renderList() {
+  const q = st.search.trim().toLowerCase();
+  const items = st.messages.filter(m => {
+    if (!q) return true;
+    const blob = [m.from, m.from_email, m.subject, m.preview, ...(m.codes || [])].join(' ').toLowerCase();
+    return blob.includes(q);
+  });
+  const listEl = $('msg-list');
+  const emptyEl = $('list-empty');
+  if (!items.length) {
+    listEl.style.display = 'none';
+    emptyEl.style.display = 'flex';
+    return;
+  }
+  emptyEl.style.display = 'none';
+  listEl.style.display = 'block';
+  listEl.innerHTML = items.map(m => {
+    const act = m.id === st.activeId ? ' active' : '';
+    const codes = (m.codes || []).slice(0, 2);
+    const badge = codes.length ? `<div class="code-badge">验证码 ${esc(codes[0])}</div>` : '';
+    return `<div class="msg-row${act}" data-id="${esc(m.id)}">
+      <div class="msg-top">
+        <span class="msg-sender">${esc(m.from || m.from_email || '未知发件人')}</span>
+        <span class="msg-time">${esc(fmtTime(m.time))}</span>
+      </div>
+      <div class="msg-subj">${esc(m.subject || '(无主题)')}</div>
+      <div class="msg-prev">${esc(m.preview || '')}</div>
+      ${badge}
+    </div>`;
+  }).join('');
+}
+
+function renderReader() {
+  const d = st.detail;
+  if (!d) {
+    $('reader-card').classList.remove('show');
+    $('reader-empty').style.display = 'flex';
+    return;
+  }
+  $('reader-empty').style.display = 'none';
+  $('reader-card').classList.add('show');
+  $('r-subj').textContent = d.subject || '(无主题)';
+  $('r-from').textContent = '发件人：' + (d.from || '') + (d.from_email ? ` <${d.from_email}>` : '');
+  $('r-time').textContent = fmtTime(d.time);
+
+  const chips = [];
+  (d.codes || []).forEach(c => {
+    chips.push(`<button type="button" class="otp-chip" data-copy="${esc(c)}">验证码 ${esc(c)} · 点击复制</button>`);
+  });
+  (d.verify_links || []).slice(0, 3).forEach((u, i) => {
+    const s = safeUrl(u);
+    if (s) {
+      chips.push(`<a class="vlink-chip" href="${esc(s)}" target="_blank" rel="noopener noreferrer">打开验证链接${i > 0 ? ' ' + (i + 1) : ''}</a>`);
+    }
+  });
+  $('r-chips').innerHTML = chips.join('');
+  $('r-text').textContent = d.body || d.preview || '(无正文内容)';
+
+  const hasHtml = Boolean(d.body_html);
+  const useHtml = st.viewMode === 'html' && hasHtml;
+  $('r-text').style.display = useHtml ? 'none' : 'block';
+  $('r-frame').style.display = useHtml ? 'block' : 'none';
+  if (useHtml) {
+    $('r-frame').srcdoc = d.body_html;
+  }
+  document.querySelectorAll('.seg button[data-mode]').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-mode') === (useHtml ? 'html' : 'text'));
+    if (b.getAttribute('data-mode') === 'html') b.disabled = !hasHtml;
+  });
+}
+
+async function openMessage(id) {
+  st.activeId = id;
+  renderList();
+  $('reader-pane').classList.add('mobile-open');
+  const { status, data } = await fetchJson(`/api/share/${encodeURIComponent(SHARE_TOKEN)}/message?id=${encodeURIComponent(id)}`);
+  if (status === 401 || status === 404 || status === 410) {
+    handleAuthError(status, data);
+    return;
+  }
+  if (!data.ok) {
+    toast(data.error || '读取失败');
+    return;
+  }
+  st.detail = data.message;
+  st.viewMode = data.message.body_html ? 'html' : 'text';
+  renderReader();
+}
+
+function handleAuthError(status, data) {
+  if (status === 404) showError('链接不存在', data.error || '分享链接不存在或已被撤销');
+  else if (status === 410) showError('链接已过期', data.error || '该分享链接已过期');
+  else if (status === 401) {
+    clearInterval(st.timer);
+    showView('gate');
+  }
+}
+
+async function pollMessages() {
+  const dot = $('sync-dot');
+  const txt = $('sync-text');
+  const { status, data } = await fetchJson(`/api/share/${encodeURIComponent(SHARE_TOKEN)}/messages`);
+  if (status === 401 || status === 404 || status === 410) {
+    handleAuthError(status, data);
+    return;
+  }
+  if (!data.ok) {
+    dot.className = 'sync-dot err';
+    txt.textContent = data.error || '同步失败';
+    $('offline-banner').textContent = data.error || '';
+    $('offline-banner').classList.toggle('show', !!data.error);
+    return;
+  }
+  $('offline-banner').classList.remove('show');
+  if (data.group_email) {
+    $('sh-email').textContent = data.group_email;
+    $('email-pill').style.display = 'inline-flex';
+  }
+  st.messages = Array.isArray(data.messages) ? data.messages : [];
+  dot.className = st.paused ? 'sync-dot paused' : 'sync-dot';
+  const t = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  txt.textContent = (st.paused ? '已暂停 · ' : `已同步 ${t} · `) + `共 ${st.messages.length} 封`;
+  renderList();
+}
+
+async function loadInfo() {
+  const { status, data } = await fetchJson(`/api/share/${encodeURIComponent(SHARE_TOKEN)}/info`);
+  if (status === 404) { showError('链接不存在', data.error || '分享链接不存在或已被撤销'); return; }
+  if (status === 410) { showError('链接已过期', data.error || '该分享链接已过期'); return; }
+  if (!data.ok) { showError('加载失败', data.error || '无法加载分享信息'); return; }
+
+  if (!data.unlocked) {
+    $('gate-title').textContent = data.title || '加密分享收件箱';
+    $('gate-err').textContent = '';
+    showView('gate');
+    return;
+  }
+
+  st.info = data;
+  $('sh-title').textContent = data.title || '分享收件箱';
+  document.title = (data.title || '分享收件箱') + ' · Outlook 组邮箱';
+  if (data.group_email) {
+    $('sh-email').textContent = data.group_email;
+    $('email-pill').style.display = 'inline-flex';
+  }
+  if (data.expires_at > 0) {
+    $('sh-exp-tag').textContent = fmtExpiry(data.expires_at);
+    $('sh-exp-tag').style.display = 'inline-flex';
+  } else {
+    $('sh-exp-tag').style.display = 'none';
+  }
+  $('btn-rand-alias').style.display = data.allow_alias ? 'inline-flex' : 'none';
+  $('btn-del-msg').style.display = data.allow_delete ? 'inline-flex' : 'none';
+  if (data.offline_error) {
+    $('offline-banner').textContent = data.offline_error;
+    $('offline-banner').classList.add('show');
+  } else {
+    $('offline-banner').classList.remove('show');
+  }
+
+  showView('app');
+  await pollMessages();
+  clearInterval(st.timer);
+  st.timer = setInterval(() => {
+    if (!st.paused && document.visibilityState === 'visible') pollMessages();
+  }, 5000);
+}
+
+async function unlock() {
+  const pw = $('gate-pass').value;
+  $('gate-err').textContent = '';
+  $('btn-unlock').disabled = true;
+  try {
+    const { status, data } = await fetchJson(`/api/share/${encodeURIComponent(SHARE_TOKEN)}/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: pw }),
+    });
+    if (status === 404 || status === 410) { handleAuthError(status, data); return; }
+    if (!data.ok) { $('gate-err').textContent = data.error || '密码错误'; return; }
+    $('gate-pass').value = '';
+    await loadInfo();
+  } finally {
+    $('btn-unlock').disabled = false;
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  let theme = 'light';
+  try { theme = localStorage.getItem(LS_THEME) || 'light'; } catch (e) {}
+  applyTheme(theme);
+
+  $('btn-theme').addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    applyTheme(cur);
+  });
+  $('btn-unlock').addEventListener('click', unlock);
+  $('gate-pass').addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
+  $('btn-copy-addr').addEventListener('click', () => copyText($('sh-email').textContent, '已复制组邮箱地址'));
+  $('btn-refresh').addEventListener('click', () => { pollMessages(); toast('正在刷新'); });
+  $('btn-pause').addEventListener('click', () => {
+    st.paused = !st.paused;
+    $('btn-pause').textContent = st.paused ? '继续' : '暂停';
+    $('sync-dot').className = st.paused ? 'sync-dot paused' : 'sync-dot';
+    if (!st.paused) pollMessages();
+  });
+  $('search-inp').addEventListener('input', e => {
+    st.search = e.target.value;
+    $('btn-clear-search').classList.toggle('show', !!e.target.value);
+    renderList();
+  });
+  $('btn-clear-search').addEventListener('click', () => {
+    $('search-inp').value = '';
+    st.search = '';
+    $('btn-clear-search').classList.remove('show');
+    renderList();
+    $('search-inp').focus();
+  });
+  $('msg-list').addEventListener('click', e => {
+    const row = e.target.closest('.msg-row[data-id]');
+    if (row) openMessage(row.getAttribute('data-id'));
+  });
+  $('btn-back').addEventListener('click', () => $('reader-pane').classList.remove('mobile-open'));
+  document.querySelectorAll('.seg button[data-mode]').forEach(b => {
+    b.addEventListener('click', () => {
+      st.viewMode = b.getAttribute('data-mode');
+      renderReader();
+    });
+  });
+  $('r-chips').addEventListener('click', e => {
+    const chip = e.target.closest('[data-copy]');
+    if (chip) copyText(chip.getAttribute('data-copy'), '已复制验证码');
+  });
+  $('btn-copy-body').addEventListener('click', () => {
+    if (st.detail) copyText(st.detail.body || st.detail.preview || '', '已复制正文');
+  });
+  $('btn-del-msg').addEventListener('click', async () => {
+    if (!st.detail || !st.activeId) return;
+    if (!confirm('确定删除这封邮件吗？')) return;
+    const { status, data } = await fetchJson(`/api/share/${encodeURIComponent(SHARE_TOKEN)}/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: st.activeId }),
+    });
+    if (status === 401 || status === 404 || status === 410) { handleAuthError(status, data); return; }
+    if (!data.ok) { toast(data.error || '删除失败'); return; }
+    st.detail = null;
+    st.activeId = '';
+    $('reader-pane').classList.remove('mobile-open');
+    renderReader();
+    toast('已删除邮件');
+    pollMessages();
+  });
+  $('btn-rand-alias').addEventListener('click', async () => {
+    $('btn-rand-alias').disabled = true;
+    try {
+      const { status, data } = await fetchJson(`/api/share/${encodeURIComponent(SHARE_TOKEN)}/alias`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ alias: 'random' }),
+      });
+      if (status === 401 || status === 404 || status === 410) { handleAuthError(status, data); return; }
+      if (!data.ok) { toast(data.error || '更换别名失败'); return; }
+      $('sh-email').textContent = data.email;
+      toast('已更换为 ' + data.email);
+      pollMessages();
+    } finally {
+      $('btn-rand-alias').disabled = false;
+    }
+  });
+
+  loadInfo();
+});
+</script>
+</body>
+</html>

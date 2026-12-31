@@ -86,6 +86,29 @@ def init_db(default_admin_user: str = "admin", default_admin_password: str = "ou
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_api_key "
                 "ON users(api_key) WHERE api_key IS NOT NULL AND api_key != ''"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS group_shares (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    token TEXT NOT NULL UNIQUE,
+                    owner_uid INTEGER NOT NULL,
+                    mailbox TEXT NOT NULL,
+                    group_id TEXT NOT NULL,
+                    group_email TEXT NOT NULL DEFAULT '',
+                    group_name TEXT NOT NULL DEFAULT '',
+                    label TEXT NOT NULL DEFAULT '',
+                    passcode_hash TEXT NOT NULL DEFAULT '',
+                    allow_delete INTEGER NOT NULL DEFAULT 0,
+                    allow_alias INTEGER NOT NULL DEFAULT 0,
+                    expires_at REAL NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_group_shares_owner "
+                "ON group_shares(owner_uid, mailbox, group_id)"
+            )
             count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
             if count == 0:
                 admin_name = str(default_admin_user or "admin").strip().lower()
@@ -221,6 +244,7 @@ def delete_user(user_id: int, actor_id: int) -> None:
                 ).fetchone()[0]
                 if admin_cnt <= 1:
                     raise ValueError("必须至少保留一个管理员账号")
+            conn.execute("DELETE FROM group_shares WHERE owner_uid = ?", (uid,))
             conn.execute("DELETE FROM users WHERE id = ?", (uid,))
             conn.commit()
     shutil.rmtree(user_session_dir(uid), ignore_errors=True)
@@ -268,3 +292,152 @@ def get_user_by_api_key(raw_key: str) -> dict | None:
     if not stored or not hmac.compare_digest(stored, key):
         return None
     return _row_to_dict(row)
+
+
+# ── 组邮箱分享链接（SQLite 持久化） ──────────────────────────────
+def _share_row_to_dict(row: sqlite3.Row | None, include_secret: bool = False) -> dict | None:
+    if row is None:
+        return None
+    expires_at = float(row["expires_at"] or 0)
+    data = {
+        "id": int(row["id"]),
+        "token": str(row["token"]),
+        "owner_uid": int(row["owner_uid"]),
+        "mailbox": str(row["mailbox"]),
+        "group_id": str(row["group_id"]),
+        "group_email": str(row["group_email"] or ""),
+        "group_name": str(row["group_name"] or ""),
+        "label": str(row["label"] or ""),
+        "has_passcode": bool(row["passcode_hash"]),
+        "allow_delete": bool(row["allow_delete"]),
+        "allow_alias": bool(row["allow_alias"]),
+        "expires_at": expires_at,
+        "created_at": float(row["created_at"] or 0),
+        "expired": bool(expires_at > 0 and time.time() > expires_at),
+    }
+    if include_secret:
+        data["passcode_hash"] = str(row["passcode_hash"] or "")
+    return data
+
+
+def create_share(
+    owner_uid: int,
+    mailbox: str,
+    group_id: str,
+    group_email: str = "",
+    group_name: str = "",
+    label: str = "",
+    passcode: str = "",
+    allow_delete: bool = False,
+    allow_alias: bool = False,
+    expires_in: int = 0,
+) -> dict:
+    uid = int(owner_uid)
+    mb = str(mailbox or "").strip().lower()
+    gid = str(group_id or "").strip()
+    if not mb or not gid:
+        raise ValueError("缺少邮箱或组 ID")
+    now = time.time()
+    try:
+        exp_sec = int(expires_in or 0)
+    except (TypeError, ValueError):
+        exp_sec = 0
+    expires_at = (now + exp_sec) if exp_sec > 0 else 0.0
+    pc = str(passcode or "").strip()
+    pc_hash = generate_password_hash(pc) if pc else ""
+    token = secrets.token_urlsafe(18)
+    with _db_lock:
+        with _connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO group_shares (
+                    token, owner_uid, mailbox, group_id, group_email, group_name,
+                    label, passcode_hash, allow_delete, allow_alias, expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    token, uid, mb, gid,
+                    str(group_email or "").strip(),
+                    str(group_name or "").strip()[:80],
+                    str(label or "").strip()[:80],
+                    pc_hash,
+                    1 if allow_delete else 0,
+                    1 if allow_alias else 0,
+                    expires_at,
+                    now,
+                ),
+            )
+            sid = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute("SELECT * FROM group_shares WHERE id = ?", (sid,)).fetchone()
+    return _share_row_to_dict(row)  # type: ignore[return-value]
+
+
+def list_shares(owner_uid: int, mailbox: str = "", group_id: str = "") -> list[dict]:
+    uid = int(owner_uid)
+    mb = str(mailbox or "").strip().lower()
+    gid = str(group_id or "").strip()
+    clauses = ["owner_uid = ?"]
+    params: list = [uid]
+    if mb:
+        clauses.append("mailbox = ?")
+        params.append(mb)
+    if gid:
+        clauses.append("group_id = ?")
+        params.append(gid)
+    sql = "SELECT * FROM group_shares WHERE " + " AND ".join(clauses) + " ORDER BY created_at DESC"
+    with _db_lock:
+        with _connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+    return [_share_row_to_dict(r) for r in rows if r is not None]
+
+
+def get_share_by_token(token: str, include_secret: bool = False) -> dict | None:
+    tok = str(token or "").strip()
+    if not tok:
+        return None
+    with _db_lock:
+        with _connect() as conn:
+            row = conn.execute("SELECT * FROM group_shares WHERE token = ?", (tok,)).fetchone()
+    return _share_row_to_dict(row, include_secret=include_secret)
+
+
+def verify_share_passcode(share_row: dict, passcode: str) -> bool:
+    pc_hash = str(share_row.get("passcode_hash") or "")
+    if not pc_hash:
+        return True
+    return check_password_hash(pc_hash, str(passcode or "").strip())
+
+
+def delete_share(owner_uid: int, share_id: int) -> bool:
+    with _db_lock:
+        with _connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM group_shares WHERE id = ? AND owner_uid = ?",
+                (int(share_id), int(owner_uid)),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+
+def delete_shares_for_group(owner_uid: int, mailbox: str, group_id: str) -> None:
+    with _db_lock:
+        with _connect() as conn:
+            conn.execute(
+                "DELETE FROM group_shares WHERE owner_uid = ? AND mailbox = ? AND group_id = ?",
+                (int(owner_uid), str(mailbox or "").strip().lower(), str(group_id or "").strip()),
+            )
+            conn.commit()
+
+
+def update_share_group_email(owner_uid: int, mailbox: str, group_id: str, new_email: str) -> None:
+    em = str(new_email or "").strip()
+    if not em:
+        return
+    with _db_lock:
+        with _connect() as conn:
+            conn.execute(
+                "UPDATE group_shares SET group_email = ? WHERE owner_uid = ? AND mailbox = ? AND group_id = ?",
+                (em, int(owner_uid), str(mailbox or "").strip().lower(), str(group_id or "").strip()),
+            )
+            conn.commit()
