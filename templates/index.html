@@ -322,6 +322,63 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 }
 .sb-item:hover .rm,.sb-item.active .rm{opacity:.85}
 .sb-item .rm:hover{opacity:1;background:var(--red-soft);color:var(--red)}
+.sb-head-btn{
+  display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;
+  border-radius:999px;border:.5px solid var(--line);background:var(--surface);
+  color:var(--blue);font-size:11.5px;font-weight:600;cursor:pointer;
+  transition:all .14s;flex-shrink:0;
+}
+.sb-head-btn:hover{background:var(--blue-soft);border-color:transparent}
+.sb-head-btn svg{width:12px;height:12px}
+.mb-card{
+  border-radius:12px;background:var(--surface);border:.5px solid var(--line);
+  overflow:hidden;transition:border-color .15s,box-shadow .15s;
+}
+.mb-card + .mb-card{margin-top:6px}
+.mb-card.active{border-color:rgba(0,122,255,.35)}
+.mb-head{
+  width:100%;display:flex;align-items:center;gap:8px;padding:9px 10px;
+  cursor:pointer;transition:background .13s;color:var(--text);user-select:none;
+}
+.mb-head:hover{background:var(--hover)}
+.mb-card.active > .mb-head{background:var(--selected);color:var(--blue)}
+.mb-card.active > .mb-head .sb-sub{color:var(--blue);opacity:.78}
+.mb-chev{
+  width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;
+  color:var(--muted);flex-shrink:0;transition:transform .16s var(--ease);
+}
+.mb-card.open > .mb-head .mb-chev{transform:rotate(90deg);color:var(--blue)}
+.mb-head .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.mb-head .sb-label{flex:1;min-width:0}
+.mb-head .sb-main{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;font-size:13px;font-weight:600;line-height:1.25}
+.mb-head .sb-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;font-size:11px;color:var(--muted);font-weight:400;line-height:1.25;margin-top:1px}
+.mb-head .rm{
+  width:22px;height:22px;border-radius:6px;border:none;background:transparent;
+  color:var(--muted);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
+  opacity:.42;flex-shrink:0;transition:opacity .14s,background .14s,color .14s;
+}
+.mb-head:hover .rm,.mb-card.active > .mb-head .rm{opacity:.85}
+.mb-head .rm:hover{opacity:1;background:var(--red-soft);color:var(--red)}
+.mb-children{
+  padding:7px 8px 8px;border-top:.5px solid var(--line);background:var(--inset);
+}
+.mb-ch-head{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  padding:0 2px 6px;font-size:11px;font-weight:600;color:var(--muted);
+}
+.mb-ch-acts{display:inline-flex;align-items:center;gap:4px}
+.mb-mini-btn{
+  display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 8px;
+  border-radius:999px;border:none;background:var(--blue-soft);color:var(--blue);
+  font-size:11px;font-weight:600;cursor:pointer;transition:filter .13s;
+}
+.mb-mini-btn:hover{filter:brightness(.94)}
+.mb-mini-btn svg{width:11px;height:11px}
+.mb-tree{
+  display:flex;flex-direction:column;gap:2px;
+  padding-left:8px;border-left:1.5px solid var(--line);margin-left:5px;
+}
+.mb-tree .sb-item{padding:6px 8px}
 .sb-empty{
   padding:10px 9px;border-radius:10px;background:var(--inset);
   font-size:12px;color:var(--muted);line-height:1.45;
@@ -714,9 +771,10 @@ html[data-theme="dark"] .toast{background:rgba(245,245,247,.94);color:#1d1d1f}
     display:flex;flex-direction:column;
     padding:14px 14px 18px;gap:16px;
   }
-  #alias-section{order:-1}
-  #groups-section{order:0}
-  .sb-scroll > div:first-child{order:1}
+  .mb-head{padding:10px 11px;min-height:46px}
+  .mb-head .rm{opacity:.68;width:30px;height:30px}
+  .sb-head-btn{height:28px;padding:0 11px;font-size:12px}
+  .mb-mini-btn{height:26px;padding:0 10px;font-size:11.5px}
   .sb-item{padding:10px 11px;min-height:44px}
   .sb-item .rm{display:inline-flex;opacity:.68;width:30px;height:30px}
   .alias-card{padding:14px}
@@ -884,33 +942,21 @@ html[data-theme="dark"] .toast{background:rgba(245,245,247,.94);color:#1d1d1f}
     </div>
 
     <div class="sb-scroll">
-      <!-- Outlook 邮箱账号 -->
+      <!-- 主邮箱（点击展开所属组） -->
       <div>
         <div class="sb-sec-head">
-          <span class="sb-sec-title">邮箱账号</span>
-          <button class="icon-btn" id="btn-add-mailbox" title="连接新 Outlook 邮箱" style="width:22px;height:22px"></button>
+          <span class="sb-sec-title">主邮箱</span>
+          <button type="button" class="sb-head-btn" id="btn-add-mailbox" title="连接新 Outlook 邮箱"></button>
         </div>
-        <div class="sb-list" id="mailbox-list"></div>
+        <div id="mailbox-list"></div>
         <div class="cached-mini" id="sidebar-cached"></div>
-      </div>
-
-      <!-- 组列表 -->
-      <div id="groups-section" style="display:none">
-        <div class="sb-sec-head">
-          <span class="sb-sec-title">所属组</span>
-          <div style="display:flex;align-items:center;gap:2px">
-            <button class="icon-btn" id="btn-create-group" title="创建新组" style="width:22px;height:22px"></button>
-            <button class="icon-btn" id="btn-refresh-groups" title="刷新组列表" style="width:22px;height:22px"></button>
-          </div>
-        </div>
-        <div class="sb-list" id="group-list"></div>
       </div>
 
       <!-- 组邮箱别名修改卡片 -->
       <div id="alias-section" style="display:none">
         <div class="sb-sec-head">
-          <span class="sb-sec-title">组邮箱地址</span>
-          <button class="icon-btn" id="btn-share-cur-group" title="分享当前组收件箱" aria-label="分享当前组" style="width:22px;height:22px"></button>
+          <span class="sb-sec-title">当前组地址</span>
+          <button type="button" class="sb-head-btn" id="btn-share-cur-group" title="分享当前组收件箱" aria-label="分享当前组"></button>
         </div>
         <div class="alias-card">
           <div class="alias-cur">
@@ -1329,6 +1375,7 @@ const ICONS = {
   mail: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>',
   inbox: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
   folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+  chev: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
   share: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
   ext: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
 };
@@ -1354,6 +1401,7 @@ const state = {
   authMode: 'login',
   mailboxes: [],
   activeMailbox: '',
+  expandedMailbox: '',
   restoring: false,
   cachedSessions: [],
   groups: [],
@@ -1672,56 +1720,67 @@ function renderSidebar() {
   if (!state.mailboxes.length) {
     mbList.innerHTML = state.restoring
       ? '<div class="sb-empty">正在自动恢复已保存的邮箱...</div>'
-      : '<div class="sb-empty">尚未连接 Outlook 邮箱，点右上角 + 添加</div>';
+      : '<div class="sb-empty">尚未连接主邮箱，点击右上角「添加邮箱」连接</div>';
   } else {
     mbList.innerHTML = state.mailboxes.map(m => {
       const act = m.email === state.activeMailbox;
+      const open = act && m.email === state.expandedMailbox;
       const color = hashColor(m.email);
-      return `<div class="sb-item${act ? ' active' : ''}" data-mb="${esc(m.email)}">
-        <span class="dot" style="background:${color}"></span>
-        <span class="sb-label">
-          <span class="sb-main">${esc(m.email)}</span>
-          <span class="sb-sub">${esc(m.group_count)} 个组${m.token_exp ? ' · ' + esc(fmtTtl(m.token_exp)) : ''}</span>
-        </span>
-        <span class="sb-acts">
-          <button type="button" class="rm" data-rm-mb="${esc(m.email)}" title="暂时断开（保留本地缓存）" aria-label="暂时断开">${ICONS.close}</button>
-          <button type="button" class="rm" data-del-mb="${esc(m.email)}" title="彻底删除此邮箱及缓存会话" aria-label="彻底删除">${ICONS.trash}</button>
-        </span>
+      const hint = open ? '收起' : '点击展开';
+      let childrenHtml = '';
+      if (open) {
+        const gRows = !state.groups.length
+          ? `<div class="sb-empty" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;background:var(--surface)">
+              <span>该主邮箱暂无组</span>
+              <button type="button" class="btn btn-primary btn-sm btn-pill" data-open-create-group="1">创建组邮箱</button>
+            </div>`
+          : state.groups.map(g => {
+              const gAct = g.id === state.group_id;
+              const label = (g.display_name || g.email) + (g.email && g.display_name && g.display_name !== g.email ? ` (${g.email})` : '');
+              const cnt = Number(state.groupCounts[`${state.activeMailbox}::${g.id}`] || 0);
+              const cntHtml = cnt > 0 ? `<span class="cnt" title="当前组邮件数">${cnt > 99 ? '99+' : cnt}</span>` : '';
+              return `<div class="sb-item${gAct ? ' active' : ''}" role="button" tabindex="0" data-gid="${esc(g.id)}">
+                ${ICONS.folder}
+                <span class="sb-label">
+                  <span class="sb-main">${esc(g.display_name || g.email)}</span>
+                  <span class="sb-sub">${esc(g.email)}</span>
+                </span>
+                ${cntHtml}
+                <span class="sb-acts">
+                  <button type="button" class="rm" data-share-gid="${esc(g.id)}" title="分享此组收件箱" aria-label="分享此组">${ICONS.share}</button>
+                  <button type="button" class="rm" data-del-gid="${esc(g.id)}" data-glabel="${esc(label)}" title="删除此组" aria-label="删除此组">${ICONS.trash}</button>
+                </span>
+              </div>`;
+            }).join('');
+        childrenHtml = `<div class="mb-children">
+          <div class="mb-ch-head">
+            <span>所属组 (${esc(state.groups.length)})</span>
+            <span class="mb-ch-acts">
+              <button type="button" class="mb-mini-btn" data-open-create-group="1">${ICONS.plus}<span>创建组</span></button>
+              <button type="button" class="icon-btn" id="btn-refresh-groups" data-refresh-groups="1" title="刷新组列表" aria-label="刷新组列表" style="width:22px;height:22px">${ICONS.refresh}</button>
+            </span>
+          </div>
+          <div class="mb-tree" id="group-list">${gRows}</div>
+        </div>`;
+      }
+      return `<div class="mb-card${act ? ' active' : ''}${open ? ' open' : ''}">
+        <div class="mb-head" role="button" tabindex="0" data-mb="${esc(m.email)}" aria-expanded="${open ? 'true' : 'false'}">
+          <span class="mb-chev">${ICONS.chev}</span>
+          <span class="dot" style="background:${color}"></span>
+          <span class="sb-label">
+            <span class="sb-main">${esc(m.email)}</span>
+            <span class="sb-sub">${esc(m.group_count)} 个组${m.token_exp ? ' · ' + esc(fmtTtl(m.token_exp)) : ''} · ${hint}</span>
+          </span>
+          <span class="sb-acts">
+            <button type="button" class="rm" data-rm-mb="${esc(m.email)}" title="暂时断开（保留本地缓存）" aria-label="暂时断开">${ICONS.close}</button>
+            <button type="button" class="rm" data-del-mb="${esc(m.email)}" title="彻底删除此邮箱及缓存会话" aria-label="彻底删除">${ICONS.trash}</button>
+          </span>
+        </div>
+        ${childrenHtml}
       </div>`;
     }).join('');
   }
   renderCachedMini();
-
-  const hasMb = Boolean(state.activeMailbox);
-  $('groups-section').style.display = hasMb ? 'block' : 'none';
-  if (hasMb) {
-    const gList = $('group-list');
-    if (!state.groups.length) {
-      gList.innerHTML = `<div class="sb-empty" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start">
-        <span>该账号暂无可用组</span>
-        <button type="button" class="btn btn-primary btn-sm btn-pill" data-open-create-group="1">创建组邮箱</button>
-      </div>`;
-    } else {
-      gList.innerHTML = state.groups.map(g => {
-        const act = g.id === state.group_id;
-        const label = (g.display_name || g.email) + (g.email && g.display_name && g.display_name !== g.email ? ` (${g.email})` : '');
-        const cnt = Number(state.groupCounts[`${state.activeMailbox}::${g.id}`] || 0);
-        const cntHtml = cnt > 0 ? `<span class="cnt" title="当前组邮件数">${cnt > 99 ? '99+' : cnt}</span>` : '';
-        return `<div class="sb-item${act ? ' active' : ''}" role="button" tabindex="0" data-gid="${esc(g.id)}">
-          ${ICONS.folder}
-          <span class="sb-label">
-            <span class="sb-main">${esc(g.display_name || g.email)}</span>
-            <span class="sb-sub">${esc(g.email)}</span>
-          </span>
-          ${cntHtml}
-          <span class="sb-acts">
-            <button type="button" class="rm" data-share-gid="${esc(g.id)}" title="分享此组收件箱" aria-label="分享此组">${ICONS.share}</button>
-            <button type="button" class="rm" data-del-gid="${esc(g.id)}" data-glabel="${esc(label)}" title="删除此组" aria-label="删除此组">${ICONS.trash}</button>
-          </span>
-        </div>`;
-      }).join('');
-    }
-  }
 
   const g = currentGroup();
   $('alias-section').style.display = g ? 'block' : 'none';
@@ -1893,6 +1952,8 @@ async function connectMailbox(overrideEmail = '', cacheOnly = false) {
         if ($('mb-totp')) $('mb-totp').value = '';
         closeSheet('sheet-mailbox');
         applySnapshot(st.result);
+        state.expandedMailbox = state.activeMailbox;
+        renderSidebar();
         state.live = [];
         state.archive = [];
         state.openKey = '';
@@ -1926,6 +1987,7 @@ async function selectMailbox(email) {
   if (!email || email === state.activeMailbox) return;
   const snap = await post('/api/mailbox/select', { email });
   if (snap.ok) {
+    state.expandedMailbox = email;
     applySnapshot(snap);
     state.live = [];
     state.archive = [];
@@ -1952,6 +2014,7 @@ function resetMailViewState() {
 async function disconnectMailbox(email) {
   const snap = await post('/api/mailbox/disconnect', { email, delete_cache: false });
   if (snap.ok) {
+    if (state.expandedMailbox === email) state.expandedMailbox = '';
     applySnapshot(snap);
     resetMailViewState();
     toast('已暂时断开 ' + email + '（保留缓存）');
@@ -1966,6 +2029,7 @@ async function deleteMailbox(email) {
   if (!confirm(`确定彻底删除邮箱「${email}」及其本地缓存会话吗？\n删除后下次登录需重新输入密码（及 2FA）。`)) return;
   const snap = await post('/api/mailbox/disconnect', { email, delete_cache: true });
   if (snap && snap.ok) {
+    if (state.expandedMailbox === email) state.expandedMailbox = '';
     applySnapshot(snap);
     resetMailViewState();
     await loadCachedSessions();
@@ -2060,7 +2124,7 @@ async function deleteGroup(gid, label) {
 async function refreshGroups() {
   if (!state.activeMailbox) return;
   const btn = $('btn-refresh-groups');
-  btn.classList.add('spinning');
+  if (btn) btn.classList.add('spinning');
   try {
     const j = await api('/api/groups?mailbox=' + encodeURIComponent(state.activeMailbox));
     if (j.ok) {
@@ -2071,7 +2135,8 @@ async function refreshGroups() {
       toast('组列表已更新');
     } else toast(j.error || '刷新失败');
   } finally {
-    btn.classList.remove('spinning');
+    const curBtn = $('btn-refresh-groups');
+    if (curBtn) curBtn.classList.remove('spinning');
   }
 }
 
@@ -2115,6 +2180,7 @@ async function createGroupRequest(opts, triggerBtn = null, errEl = null) {
       closeSheet('sheet-create-group');
       state.groups = j.groups || [j.group];
       state.group_id = j.group_id || j.group.id;
+      state.expandedMailbox = state.activeMailbox;
       state.live = [];
       state.archive = [];
       state.openKey = '';
@@ -2251,7 +2317,7 @@ function syncActiveGroupBadge(total) {
   if (!state.activeMailbox || !state.group_id) return;
   const key = `${state.activeMailbox}::${state.group_id}`;
   state.groupCounts[key] = total;
-  const row = document.querySelector(`#group-list .sb-item[data-gid="${CSS.escape(state.group_id)}"]`);
+  const row = document.querySelector(`#mailbox-list .sb-item[data-gid="${CSS.escape(state.group_id)}"]`);
   if (!row) return;
   let badge = row.querySelector('.cnt');
   if (total > 0) {
@@ -2567,12 +2633,48 @@ function bindEvents() {
   if ($('mb-totp')) $('mb-totp').addEventListener('keydown', e => { if (e.key === 'Enter') connectMailbox(); });
 
   $('mailbox-list').addEventListener('click', e => {
-    const del = e.target.closest('[data-del-mb]');
-    if (del) { e.stopPropagation(); deleteMailbox(del.getAttribute('data-del-mb')); return; }
-    const rm = e.target.closest('[data-rm-mb]');
-    if (rm) { e.stopPropagation(); disconnectMailbox(rm.getAttribute('data-rm-mb')); return; }
+    const delMb = e.target.closest('[data-del-mb]');
+    if (delMb) { e.stopPropagation(); deleteMailbox(delMb.getAttribute('data-del-mb')); return; }
+    const rmMb = e.target.closest('[data-rm-mb]');
+    if (rmMb) { e.stopPropagation(); disconnectMailbox(rmMb.getAttribute('data-rm-mb')); return; }
+    const refBtn = e.target.closest('[data-refresh-groups]');
+    if (refBtn) { e.stopPropagation(); refreshGroups(); return; }
+    if (e.target.closest('[data-open-create-group]')) { e.stopPropagation(); openCreateGroupSheet(); return; }
+    const shr = e.target.closest('[data-share-gid]');
+    if (shr) { e.stopPropagation(); openShareSheet(shr.getAttribute('data-share-gid')); return; }
+    const delG = e.target.closest('[data-del-gid]');
+    if (delG) { e.stopPropagation(); deleteGroup(delG.getAttribute('data-del-gid'), delG.getAttribute('data-glabel') || ''); return; }
+    const gItem = e.target.closest('[data-gid]');
+    if (gItem) {
+      e.stopPropagation();
+      const gid = gItem.getAttribute('data-gid');
+      if (gid === state.group_id) { if (isMobile()) setMobileTab('inbox'); return; }
+      state.group_id = gid;
+      state.live = [];
+      state.archive = [];
+      state.openKey = '';
+      state.openDetail = null;
+      detailCache.clear();
+      renderSidebar();
+      renderMailHeader();
+      renderReaderEmpty();
+      renderMessages();
+      poll();
+      loadGroupSubscription();
+      if (isMobile()) setMobileTab('inbox');
+      return;
+    }
     const row = e.target.closest('[data-mb]');
-    if (row) selectMailbox(row.getAttribute('data-mb'));
+    if (row) {
+      const em = row.getAttribute('data-mb');
+      if (em === state.activeMailbox) {
+        state.expandedMailbox = (state.expandedMailbox === em) ? '' : em;
+        renderSidebar();
+      } else {
+        state.expandedMailbox = em;
+        selectMailbox(em);
+      }
+    }
   });
   $('sidebar-cached').addEventListener('click', e => {
     const dc = e.target.closest('[data-del-cached]');
@@ -2586,41 +2688,6 @@ function bindEvents() {
     const q = e.target.closest('[data-quick]');
     if (q) connectMailbox(q.getAttribute('data-quick'), true);
   });
-
-  $('group-list').addEventListener('click', e => {
-    const shr = e.target.closest('[data-share-gid]');
-    if (shr) {
-      e.stopPropagation();
-      openShareSheet(shr.getAttribute('data-share-gid'));
-      return;
-    }
-    const del = e.target.closest('[data-del-gid]');
-    if (del) {
-      e.stopPropagation();
-      deleteGroup(del.getAttribute('data-del-gid'), del.getAttribute('data-glabel') || '');
-      return;
-    }
-    if (e.target.closest('[data-open-create-group]')) { openCreateGroupSheet(); return; }
-    const item = e.target.closest('[data-gid]');
-    if (!item) return;
-    const gid = item.getAttribute('data-gid');
-    if (gid === state.group_id) return;
-    state.group_id = gid;
-    state.live = [];
-    state.archive = [];
-    state.openKey = '';
-    state.openDetail = null;
-    detailCache.clear();
-    renderSidebar();
-    renderMailHeader();
-    renderReaderEmpty();
-    renderMessages();
-    poll();
-    loadGroupSubscription();
-    if (isMobile()) setMobileTab('inbox');
-  });
-  $('btn-refresh-groups').addEventListener('click', refreshGroups);
-  $('btn-create-group').addEventListener('click', openCreateGroupSheet);
   $('btn-custom-create-group').addEventListener('click', openCreateGroupSheet);
   $('btn-quick-create-group').addEventListener('click', () => {
     createGroupRequest({ alias: '', allow_external: true, auto_subscribe: false }, $('btn-quick-create-group'));
@@ -3037,13 +3104,11 @@ function hydrateIcons() {
   $('btn-auth-eye').innerHTML = ICONS.eye;
   if ($('btn-mb-eye')) $('btn-mb-eye').innerHTML = ICONS.eye;
   if ($('btn-clear-search')) $('btn-clear-search').innerHTML = ICONS.close;
-  $('btn-add-mailbox').innerHTML = ICONS.plus;
-  $('btn-create-group').innerHTML = ICONS.plus;
-  $('btn-refresh-groups').innerHTML = ICONS.refresh;
+  $('btn-add-mailbox').innerHTML = ICONS.plus + '<span>添加邮箱</span>';
   $('btn-copy-email').innerHTML = ICONS.copy;
   $('btn-open-users').innerHTML = ICONS.users;
   if ($('btn-open-shares')) $('btn-open-shares').innerHTML = ICONS.share;
-  if ($('btn-share-cur-group')) $('btn-share-cur-group').innerHTML = ICONS.share;
+  if ($('btn-share-cur-group')) $('btn-share-cur-group').innerHTML = ICONS.share + '<span>分享</span>';
   $('btn-open-api').innerHTML = ICONS.code;
   $('btn-api-copy-url').innerHTML = ICONS.copy;
   $('btn-api-eye').innerHTML = ICONS.eye;
