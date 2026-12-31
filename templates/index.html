@@ -1447,7 +1447,7 @@ function closeSheet(id) { $(id).classList.remove('show'); }
 async function api(url, opt) {
   const r = await fetch(url, opt);
   let data = null;
-  try { data = await r.json(); } catch (e) { data = { ok: false, error: '响应解析失败' }; }
+  try { data = await r.json(); } catch (e) { data = { ok: false, error: r.ok ? '响应解析失败' : `服务响应异常 (HTTP ${r.status})` }; }
   if (r.status === 401 && data && data.auth_required) {
     showAuthScreen('登录状态已失效，请重新登录');
   }
@@ -2109,9 +2109,10 @@ async function createGroupRequest(opts, triggerBtn = null, errEl = null) {
       else toast(msg);
     }
   } catch (e) {
-    const msg = '网络异常，创建失败';
+    const msg = '网络异常或请求超时，正在刷新组列表确认是否已创建...';
     if (errEl) { errEl.textContent = msg; errEl.classList.add('show'); }
     else toast(msg);
+    refreshGroups().catch(() => {});
   } finally {
     if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = oldTxt; }
   }

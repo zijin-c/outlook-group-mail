@@ -1235,7 +1235,7 @@ class OutlookGroupClient:
         return f"PUID:{self.puid}@{self.tenant}" if self.puid else f"PUID:@{self.tenant}"
 
     def _svc(self, action: str, body_obj: dict, n: int = 1,
-             mailbox_anchor: str | None = None) -> requests.Response:
+             mailbox_anchor: str | None = None, timeout: int = 40) -> requests.Response:
         payload = {
             "__type": f"{action}JsonRequest:#Exchange",
             "Header": {
@@ -1267,7 +1267,7 @@ class OutlookGroupClient:
         }
         return self._request(
             "POST", f"{HOST}/owa/service.svc?action={action}&app=Groups&n={n}",
-            headers=headers, data=b"",
+            headers=headers, data=b"", timeout=timeout,
         )
 
     # ---------- 组 ----------
@@ -1343,12 +1343,12 @@ class OutlookGroupClient:
         self._groups = groups
         return groups
 
-    def validate_alias(self, alias: str) -> dict:
+    def validate_alias(self, alias: str, timeout: int = 15) -> dict:
         r = self._svc("ValidateUnifiedGroupProperties", {
             "__type": "ValidateUnifiedGroupPropertiesRequest:#Exchange",
             "Name": None,
             "Alias": alias,
-        }, n=2)
+        }, n=2, timeout=timeout)
         if r.status_code != 200:
             raise OutlookApiError(f"校验邮箱别名失败 (HTTP {r.status_code})")
         try:
@@ -1459,6 +1459,84 @@ class OutlookGroupClient:
                 self.save_cache()
             return gt
 
+    def _sync_group_settings_once(
+        self,
+        gid: str,
+        domain: str,
+        email_synced: bool,
+        ext_done: bool,
+        sub_done: bool,
+        timeout: int = 8,
+    ) -> tuple[str, bool, bool, bool]:
+        real_email = ""
+        if not email_synced or not ext_done:
+            try:
+                rg = self._request(
+                    "GET", f"{HOST}/api/beta/groups/{gid}",
+                    headers=self._group_headers(gid),
+                    timeout=timeout,
+                )
+                if rg.status_code == 200:
+                    gj = rg.json() or {}
+                    em = str(gj.get("EmailAddress") or "").strip()
+                    if em:
+                        real_email = em
+                        if em.lower().endswith(f"@{domain}"):
+                            email_synced = True
+                    if gj.get("AllowExternalSenders") is True:
+                        ext_done = True
+            except Exception:
+                pass
+        if not ext_done:
+            try:
+                rp = self._request(
+                    "PATCH", f"{HOST}/api/beta/groups/{gid}",
+                    headers={
+                        "content-type": "application/json",
+                        "prefer": 'exchange.behavior="UpdateGroup"',
+                        "x-anchormailbox": f"OID:{gid}",
+                    },
+                    data=json.dumps({"AllowExternalSenders": True}),
+                    timeout=timeout,
+                )
+                if rp.status_code in (200, 204):
+                    ext_done = True
+            except Exception:
+                pass
+        if not sub_done:
+            try:
+                self.set_group_subscription(gid, False, timeout=timeout)
+                sub_done = True
+            except Exception:
+                pass
+        return real_email, email_synced, ext_done, sub_done
+
+    def _sync_group_settings_bg(
+        self,
+        gid: str,
+        domain: str,
+        email_synced: bool,
+        ext_done: bool,
+        sub_done: bool,
+    ) -> None:
+        def _worker():
+            em_ok, ex_ok, sb_ok = email_synced, ext_done, sub_done
+            for _ in range(10):
+                if em_ok and ex_ok and sb_ok:
+                    break
+                time.sleep(5)
+                real_em, em_ok, ex_ok, sb_ok = self._sync_group_settings_once(
+                    gid, domain, em_ok, ex_ok, sb_ok, timeout=12
+                )
+                if real_em:
+                    with self._lock:
+                        for grp in self._groups:
+                            if grp.get("id") == gid:
+                                grp["email"] = real_em
+                                break
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def create_group(
         self,
         alias: str = "",
@@ -1483,7 +1561,7 @@ class OutlookGroupClient:
                 local = raw.lower()
             if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", local):
                 raise OutlookApiError("邮箱前缀格式不合法（仅支持小写字母、数字、. _ -，且需以字母或数字开头）")
-            vr = self.validate_alias(local)
+            vr = self.validate_alias(local, timeout=12)
             if vr:
                 if vr.get("IsAliasUnique") is False:
                     raise OutlookApiError(f"该邮箱地址已被占用: {local}@{domain}")
@@ -1494,7 +1572,7 @@ class OutlookGroupClient:
             for _ in range(4):
                 cand = generate_random_alias("mjustu", 10)
                 try:
-                    vr = self.validate_alias(cand)
+                    vr = self.validate_alias(cand, timeout=12)
                 except Exception:
                     local = cand
                     break
@@ -1565,56 +1643,27 @@ class OutlookGroupClient:
         if not obj_id:
             raise OutlookApiError("创建组成功但未返回组 ID，请稍后刷新组列表")
         gid = f"{obj_id}@{self.tenant}"
-        created_email = str(j.get("mail") or full_email)
+        created_email = str(j.get("mail") or full_email).strip()
         created_name = str(j.get("displayName") or name)
 
-        # Exchange 初始化新组邮箱通常需要 3–12 秒，回读真实域名（会自动切到 @<domain>），
-        # 并按需开启「允许外部发件人」和关闭「主邮箱接收副本」
+        # Exchange 初始化新组邮箱有时较慢；这里先快速同步最多 2 次（8 秒预算），
+        # 未完成的部分交由后台线程继续完成，避免前端/反代超时误报“网络异常”。
         ext_done = not allow_external
         sub_done = bool(auto_subscribe)
         email_synced = created_email.lower().endswith(f"@{domain}")
         _emit(cb, "  ⏳ 正在等待组邮箱初始化并同步设置...")
-        for attempt in range(6):
-            if not email_synced or not ext_done:
-                try:
-                    rg = self._request("GET", f"{HOST}/api/beta/groups/{gid}", headers=self._group_headers(gid))
-                    if rg.status_code == 200:
-                        gj = rg.json() or {}
-                        real_email = str(gj.get("EmailAddress") or "")
-                        if real_email:
-                            created_email = real_email
-                            if real_email.lower().endswith(f"@{domain}"):
-                                email_synced = True
-                        if gj.get("AllowExternalSenders") is True:
-                            ext_done = True
-                except Exception:
-                    pass
-            if not ext_done:
-                try:
-                    rp = self._request(
-                        "PATCH", f"{HOST}/api/beta/groups/{gid}",
-                        headers={
-                            "content-type": "application/json",
-                            "prefer": 'exchange.behavior="UpdateGroup"',
-                            "x-anchormailbox": f"OID:{gid}",
-                        },
-                        data=json.dumps({"AllowExternalSenders": True}),
-                    )
-                    if rp.status_code in (200, 204):
-                        ext_done = True
-                except Exception:
-                    pass
-            if not sub_done:
-                try:
-                    self.set_group_subscription(gid, False)
-                    sub_done = True
-                except Exception:
-                    pass
+        sync_deadline = time.time() + 8.0
+        for attempt in range(2):
+            real_em, email_synced, ext_done, sub_done = self._sync_group_settings_once(
+                gid, domain, email_synced, ext_done, sub_done, timeout=8
+            )
+            if real_em:
+                created_email = real_em
             if email_synced and ext_done and sub_done:
                 break
-            if attempt < 5:
-                time.sleep(2.5)
-        if not created_email.lower().endswith(f"@{domain}"):
+            if attempt == 0 and time.time() < sync_deadline:
+                time.sleep(1.5)
+        if not created_email:
             created_email = full_email
 
         created = {
@@ -1624,7 +1673,13 @@ class OutlookGroupClient:
             "member_count": 1,
             "is_owner": True,
         }
-        self._groups = [created] + [g for g in self._groups if g.get("id") != gid]
+        with self._lock:
+            self._groups = [created] + [g for g in self._groups if g.get("id") != gid]
+
+        if not (email_synced and ext_done and sub_done):
+            _emit(cb, "  ℹ️ 组已创建，外部收信/副本设置正在后台继续同步")
+            self._sync_group_settings_bg(gid, domain, email_synced, ext_done, sub_done)
+
         return created
 
     def delete_group(self, group_id: str) -> bool:
@@ -1676,7 +1731,7 @@ class OutlookGroupClient:
             "auto_subscribe_new_members": bool(j.get("AutoSubscribeNewMembers")),
         }
 
-    def set_group_subscription(self, group_id: str, subscribed: bool) -> dict:
+    def set_group_subscription(self, group_id: str, subscribed: bool, timeout: int = 20) -> dict:
         """开启或关闭主账号收件箱接收该组邮件副本。"""
         action = "SubscribeByMail" if subscribed else "UnsubscribeByMail"
         r = self._request(
@@ -1686,6 +1741,7 @@ class OutlookGroupClient:
                 "content-type": "application/json",
             },
             data=b"{}",
+            timeout=timeout,
         )
         if r.status_code not in (200, 202, 204):
             msg = ""
