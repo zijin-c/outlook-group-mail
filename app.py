@@ -765,13 +765,21 @@ def api_cached_sessions():
 
 @app.route("/api/cached-sessions", methods=["DELETE"])
 def api_delete_cached_session():
+    uid = int(g.user["id"])
     data = request.get_json(silent=True) or {}
     email = str(data.get("email") or request.args.get("email") or "").strip()
     if not email:
         return jsonify({"ok": False, "error": "缺少邮箱地址"}), 400
-    sdir = users.user_session_dir(int(g.user["id"]))
+    sdir = users.user_session_dir(uid)
     OutlookGroupClient.delete_cache(email, session_dir=sdir)
-    return jsonify({"ok": True})
+    norm_email = email.lower()
+    ws = _get_ws(uid)
+    with ws.lock:
+        if norm_email in ws.mailboxes:
+            ws.mailboxes.pop(norm_email, None)
+        if ws.active_email == norm_email:
+            ws.active_email = next(iter(ws.mailboxes), "")
+    return jsonify({"ok": True, "snapshot": _ws_snapshot(ws)})
 
 
 @app.route("/api/mailbox/connect", methods=["POST"])
@@ -867,15 +875,19 @@ def api_mailbox_select():
 @app.route("/api/mailbox/disconnect", methods=["POST"])
 @app.route("/api/logout", methods=["POST"])
 def api_mailbox_disconnect():
-    ws = _get_ws(int(g.user["id"]))
+    uid = int(g.user["id"])
+    ws = _get_ws(uid)
     data = request.get_json(silent=True) or {}
     email = str(data.get("email") or "").strip().lower()
+    delete_cache = bool(data.get("delete_cache", False))
     with ws.lock:
         target = email or ws.active_email
         if target:
             ws.mailboxes.pop(target, None)
         if ws.active_email == target:
             ws.active_email = next(iter(ws.mailboxes), "")
+    if target and delete_cache:
+        OutlookGroupClient.delete_cache(target, session_dir=users.user_session_dir(uid))
     snap = _ws_snapshot(ws)
     snap["ok"] = True
     return jsonify(snap)
