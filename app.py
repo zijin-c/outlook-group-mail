@@ -271,7 +271,14 @@ def _require_admin():
 
 
 # ── 后台登录 Outlook 邮箱任务 ───────────────────────────────────
-def _run_login_job(job_id: str, uid: int, email: str, password: str, auto_create_group: bool = True):
+def _run_login_job(
+    job_id: str,
+    uid: int,
+    email: str,
+    password: str,
+    auto_create_group: bool = True,
+    totp_secret: str = "",
+):
     with _lock:
         job = _jobs.get(job_id)
         if not job:
@@ -310,6 +317,7 @@ def _run_login_job(job_id: str, uid: int, email: str, password: str, auto_create
                 cb=cb,
                 session_dir=sdir,
                 cancel_event=cancel_event,
+                totp_secret=totp_secret,
             )
         )
         _ensure_not_cancelled()
@@ -795,8 +803,13 @@ def api_mailbox_connect():
             "cancel_event": threading.Event(),
         }
     auto_create_group = bool(data.get("auto_create_group", True))
+    totp_secret = str(
+        data.get("totp_secret") or data.get("totp") or data.get("mfa_secret") or data.get("otp") or ""
+    ).strip()
     threading.Thread(
-        target=_run_login_job, args=(job_id, uid, email, password, auto_create_group), daemon=True
+        target=_run_login_job,
+        args=(job_id, uid, email, password, auto_create_group, totp_secret),
+        daemon=True,
     ).start()
     return jsonify({"ok": True, "job": job_id})
 
@@ -1475,6 +1488,9 @@ def v1_connect_mailbox():
     p = _v1_params()
     email = str(p.get("email") or "").strip()
     password = str(p.get("password") or "")
+    totp_secret = str(
+        p.get("totp_secret") or p.get("totp") or p.get("mfa_secret") or p.get("otp") or ""
+    ).strip()
     auto_create = _parse_bool(p.get("auto_create_group"), default=True)
     if not email:
         return jsonify({"ok": False, "error": "请提供 email"}), 400
@@ -1483,7 +1499,11 @@ def v1_connect_mailbox():
     try:
         client = asyncio.run(
             OutlookGroupClient.login(
-                email, password, headless=config.HEADLESS, session_dir=sdir
+                email,
+                password,
+                headless=config.HEADLESS,
+                session_dir=sdir,
+                totp_secret=totp_secret,
             )
         )
         groups = client.get_groups()

@@ -48,11 +48,13 @@ Authorization: Bearer ogm_your_api_key
 {
   "email": "your_account@mju.ac.th",
   "password": "可选（已有缓存会话可留空）",
+  "totp_secret": "可选（2FA TOTP 密钥 / otpauth:// 链接 / 6 位动态验证码）",
   "auto_create_group": true
 }
 ```
 
 - 默认纯 HTTP 登录（约 2 秒完成），缓存有效期到期后自动用 `refresh_token` 无感续期。
+- 若账号开启了 2FA（Authenticator / PhoneAppOTP），传入 `totp_secret`（亦兼容字段名 `totp` / `mfa_secret` / `otp`）即可纯 HTTP 自动完成双重验证。
 - 若账号没有任何组且 `auto_create_group=true`，会自动创建允许外部收信的组（`mjustu` + 10 位随机数字）。
 
 ---

@@ -8,12 +8,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import hmac
 import html
 import importlib.util
 import json
 import os
 import re
 import secrets
+import struct
 import threading
 import time
 import urllib.parse
@@ -73,6 +75,222 @@ def _decode_jwt(token: str) -> dict:
         return json.loads(base64.urlsafe_b64decode(seg))
     except Exception:
         return {}
+
+
+# ── TOTP (RFC 6238) 2FA 辅助 ────────────────────────────────────
+def _parse_totp_input(raw: str) -> tuple[str, bool, int, int]:
+    """解析 2FA 输入，返回 (值, 是否为密钥, 位数, 周期秒数)。
+
+    支持三种形式：
+    1. otpauth://totp/... 链接
+    2. 6-8 位一次性动态验证码（如 123456）
+    3. Base32 TOTP 密钥（自动忽略空格/横杠并转大写）
+    """
+    text = str(raw or "").strip()
+    if not text:
+        raise OutlookApiError("2FA 密钥或验证码不能为空")
+
+    if text.lower().startswith("otpauth://"):
+        parsed = urllib.parse.urlparse(text)
+        qs = urllib.parse.parse_qs(parsed.query)
+        secret_raw = (qs.get("secret") or [""])[0]
+        try:
+            digits = int((qs.get("digits") or ["6"])[0])
+            step = int((qs.get("period") or ["30"])[0])
+        except ValueError:
+            raise OutlookApiError("2FA otpauth:// 链接参数无效")
+        if digits < 6 or digits > 8 or step <= 0:
+            raise OutlookApiError("2FA otpauth:// 链接的 digits/period 参数无效")
+        secret_clean = re.sub(r"[\s-]+", "", secret_raw).upper()
+        if not secret_clean or not re.fullmatch(r"[A-Z2-7]+=*", secret_clean):
+            raise OutlookApiError("2FA otpauth:// 链接中的 secret 不是有效的 Base32 密钥")
+        padded = secret_clean + "=" * (-len(secret_clean) % 8)
+        try:
+            base64.b32decode(padded, casefold=True)
+        except Exception:
+            raise OutlookApiError("2FA otpauth:// 链接中的 secret 解码失败")
+        return secret_clean, True, digits, step
+
+    compact = re.sub(r"[\s-]+", "", text)
+    if re.fullmatch(r"\d{6,8}", compact):
+        return compact, False, len(compact), 30
+
+    secret_clean = compact.upper()
+    if len(secret_clean) >= 8 and re.fullmatch(r"[A-Z2-7]+=*", secret_clean):
+        padded = secret_clean + "=" * (-len(secret_clean) % 8)
+        try:
+            key = base64.b32decode(padded, casefold=True)
+            if key:
+                return secret_clean, True, 6, 30
+        except Exception:
+            pass
+
+    raise OutlookApiError("2FA 密钥或验证码格式不正确（支持 Base32 密钥、otpauth:// 链接或 6 位动态验证码）")
+
+
+def _generate_totp(
+    secret: str,
+    offset: int = 0,
+    step: int = 30,
+    digits: int = 6,
+    for_time: float | None = None,
+) -> str:
+    s = re.sub(r"[\s-]+", "", str(secret or "")).upper()
+    s += "=" * (-len(s) % 8)
+    key = base64.b32decode(s, casefold=True)
+    ts = time.time() if for_time is None else float(for_time)
+    counter = int(ts // step) + int(offset)
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    off = digest[-1] & 0x0F
+    code = (struct.unpack(">I", digest[off:off + 4])[0] & 0x7FFFFFFF) % (10 ** digits)
+    return str(code).zfill(digits)
+
+
+def _resolve_totp_code(raw: str, offset: int = 0) -> tuple[str, bool]:
+    val, is_secret, digits, step = _parse_totp_input(raw)
+    if is_secret:
+        return _generate_totp(val, offset=offset, step=step, digits=digits), True
+    return val, False
+
+
+def _complete_http_totp_mfa(
+    sess: requests.Session,
+    cur: requests.Response,
+    c2: dict,
+    email: str,
+    totp_secret: str,
+    cb: ProgressCallback = None,
+    cancel_event: threading.Event | None = None,
+) -> requests.Response:
+    """在纯 HTTP 登录遇到 ConvergedTFA 时，通过 SAS PhoneAppOTP 完成 2FA 验证。"""
+    proofs = c2.get("arrUserProofs") or []
+    begin_url_raw = c2.get("urlBeginAuth") or ""
+    end_url_raw = c2.get("urlEndAuth") or ""
+    proc_url_raw = c2.get("urlPost") or ""
+    if not begin_url_raw or not end_url_raw or not proc_url_raw:
+        raise _HttpLoginUnsupportedError("2FA 页面缺少 BeginAuth/EndAuth/ProcessAuth 参数")
+
+    has_phone_app_otp = any(
+        str(p.get("authMethodId") or "").lower() == "phoneappotp" for p in proofs
+    )
+    if proofs and not has_phone_app_otp:
+        raise _HttpLoginUnsupportedError("该账号的 2FA 未启用 Authenticator 动态验证码（PhoneAppOTP）")
+
+    if not str(totp_secret or "").strip():
+        raise OutlookApiError("该账号已开启 2FA 双重验证，请填写 2FA 密钥（TOTP Secret）或 6 位动态验证码")
+
+    first_code, is_secret = _resolve_totp_code(totp_secret, offset=0)
+    _emit(cb, "  🔐 检测到 2FA 验证，正在通过 TOTP 自动验证...")
+
+    api_headers = {
+        "canary": c2.get("apiCanary") or c2.get("canary", ""),
+        "Accept": "application/json",
+        "Content-Type": "application/json; charset=UTF-8",
+        "Origin": "https://login.microsoftonline.com",
+        "Referer": cur.url,
+    }
+    begin_url = urllib.parse.urljoin(cur.url, begin_url_raw)
+    end_url = urllib.parse.urljoin(cur.url, end_url_raw)
+    proc_url = _add_sso_reload(urllib.parse.urljoin(cur.url, proc_url_raw))
+
+    flow_token = c2.get("sFT", "")
+    ctx = c2.get("sCtx", "")
+    offsets = (0, -1, 1) if is_secret else (0,)
+    last_err = "验证码错误或已过期"
+    verified_code = ""
+    t0 = 0
+    t1 = 0
+    ej: dict = {}
+    bj: dict = {}
+
+    for off in offsets:
+        _check_cancel(cancel_event)
+        code = first_code if off == 0 else _resolve_totp_code(totp_secret, offset=off)[0]
+        try:
+            rb = sess.post(
+                begin_url,
+                json={
+                    "AuthMethodId": "PhoneAppOTP",
+                    "Method": "BeginAuth",
+                    "ctx": ctx,
+                    "flowToken": flow_token,
+                },
+                headers=api_headers,
+                timeout=25,
+            )
+            bj = rb.json()
+        except requests.RequestException as e:
+            raise OutlookApiError(f"2FA BeginAuth 请求失败: {e}")
+        except ValueError:
+            raise _HttpLoginUnsupportedError("2FA BeginAuth 返回非 JSON 响应")
+
+        if not bj.get("Success"):
+            err_msg = str(bj.get("Message") or bj.get("ResultValue") or "BeginAuth 失败")
+            raise OutlookApiError(f"2FA 初始化失败: {err_msg}")
+
+        flow_token = bj.get("FlowToken") or flow_token
+        ctx = bj.get("Ctx") or ctx
+
+        _check_cancel(cancel_event)
+        t0 = int(time.time() * 1000)
+        try:
+            re_resp = sess.post(
+                end_url,
+                json={
+                    "Method": "EndAuth",
+                    "SessionId": bj.get("SessionId", ""),
+                    "FlowToken": flow_token,
+                    "Ctx": ctx,
+                    "AuthMethodId": "PhoneAppOTP",
+                    "AdditionalAuthData": code,
+                    "PollCount": 1,
+                },
+                headers=api_headers,
+                timeout=25,
+            )
+            ej = re_resp.json()
+        except requests.RequestException as e:
+            raise OutlookApiError(f"2FA EndAuth 请求失败: {e}")
+        except ValueError:
+            raise _HttpLoginUnsupportedError("2FA EndAuth 返回非 JSON 响应")
+        t1 = int(time.time() * 1000)
+
+        flow_token = ej.get("FlowToken") or flow_token
+        ctx = ej.get("Ctx") or ctx
+
+        if ej.get("Success"):
+            verified_code = code
+            break
+        last_err = str(ej.get("Message") or ej.get("ResultValue") or last_err)
+
+    if not verified_code:
+        raise OutlookApiError(f"2FA 验证失败: {last_err}")
+
+    _check_cancel(cancel_event)
+    try:
+        return sess.post(
+            proc_url,
+            data={
+                "type": "18",
+                "GeneralVerify": "false",
+                "request": ctx,
+                "mfaLastPollStart": str(t0),
+                "mfaLastPollEnd": str(t1),
+                "mfaAuthMethod": "PhoneAppOTP",
+                "login": c2.get("sPOST_Username") or email,
+                "flowToken": flow_token,
+                "ctx": ctx,
+                "hpgrequestid": c2.get("sessionId", ""),
+                "canary": c2.get("canary", ""),
+                "otc": verified_code,
+                "i19": "12345",
+            },
+            allow_redirects=False,
+            timeout=25,
+        )
+    except requests.RequestException as e:
+        raise OutlookApiError(f"提交 2FA 验证结果失败: {e}")
 
 
 # ── 纯 HTTP OAuth2 PKCE 登录 / 自动续期 ─────────────────────────
@@ -244,8 +462,9 @@ def refresh_with_cookies(email: str, cookies: list[dict], tenant: str = "organiz
 
 
 def http_login(email: str, password: str, cb: ProgressCallback = None,
-               cancel_event: threading.Event | None = None) -> dict:
-    """纯 HTTP OAuth2 PKCE 登录微软账号（不启动浏览器）。"""
+               cancel_event: threading.Event | None = None,
+               totp_secret: str = "") -> dict:
+    """纯 HTTP OAuth2 PKCE 登录微软账号（支持 TOTP 2FA，不启动浏览器）。"""
     _check_cancel(cancel_event)
     _emit(cb, f"  ⚡ 纯 HTTP 登录: {email}")
     sess = requests.Session()
@@ -338,7 +557,7 @@ def http_login(email: str, password: str, cb: ProgressCallback = None,
         raise OutlookApiError(f"提交登录凭据失败: {e}")
 
     bad_codes = {50126, 50053, 50034, 50056, "50126", "50053", "50034", "50056"}
-    for _ in range(10):
+    for _ in range(14):
         _check_cancel(cancel_event)
         loc = cur.headers.get("Location", "")
         if loc and "code=" in loc:
@@ -422,6 +641,13 @@ def http_login(email: str, password: str, cb: ProgressCallback = None,
                     raise OutlookApiError(f"处理保持登录页失败: {e}")
                 continue
 
+            # 自动处理 2FA 双重验证（ConvergedTFA / PhoneAppOTP）
+            if pgid == "ConvergedTFA" or (c2.get("urlBeginAuth") and c2.get("urlEndAuth")):
+                cur = _complete_http_totp_mfa(
+                    sess, cur, c2, email, totp_secret, cb=cb, cancel_event=cancel_event
+                )
+                continue
+
             if not pgid and up:
                 try:
                     cur = sess.get(urllib.parse.urljoin(cur.url, up), allow_redirects=False, timeout=25)
@@ -459,7 +685,8 @@ async def _body_text(page) -> str:
 
 async def browser_login(email: str, password: str, headless: bool = True,
                         cb: ProgressCallback = None, login_timeout: int = 180,
-                        cancel_event: threading.Event | None = None) -> dict:
+                        cancel_event: threading.Event | None = None,
+                        totp_secret: str = "") -> dict:
     """用 Playwright 完成一次微软登录，返回 cookie + Bearer token。"""
     _check_cancel(cancel_event)
     from playwright.async_api import async_playwright
@@ -553,6 +780,7 @@ async def browser_login(email: str, password: str, headless: bool = True,
         await page.keyboard.press("Enter")
 
         deadline = time.time() + login_timeout
+        last_submitted_otc = ""
         while time.time() < deadline:
             _check_cancel(cancel_event)
             await asyncio.sleep(1.5)
@@ -631,6 +859,27 @@ async def browser_login(email: str, password: str, headless: bool = True,
                 if ("用户名可能不正确" in text or "this username may be incorrect" in low
                         or "密码不正确" in text or "password is incorrect" in low):
                     raise OutlookApiError("账号或密码不正确")
+                if str(totp_secret or "").strip():
+                    otc_inp = page.locator(
+                        "input[name='otc']:not(.moveOffScreen), input#idTxtBx_SAOTCC_OTC:not(.moveOffScreen)"
+                    ).first
+                    try:
+                        if await otc_inp.is_visible(timeout=500):
+                            code, is_secret = _resolve_totp_code(totp_secret)
+                            if code and (code != last_submitted_otc or not is_secret):
+                                if code != last_submitted_otc:
+                                    await otc_inp.fill(code)
+                                    await page.keyboard.press("Enter")
+                                    last_submitted_otc = code
+                                    _emit(cb, "  🔐 已自动填入 2FA 验证码")
+                                    await asyncio.sleep(2)
+                                    continue
+                    except LoginCancelledError:
+                        raise
+                    except OutlookApiError:
+                        raise
+                    except Exception:
+                        pass
             except OutlookApiError:
                 raise
             except Exception:
@@ -695,6 +944,7 @@ class OutlookGroupClient:
         self.puid = str(self.claims.get("puid") or "")
         self.session_id = str(uuid.uuid4())
         self._password = ""
+        self._totp_secret = ""
         self._groups: list[dict] = []
         self._inbox_cache: dict[str, str] = {}
         self._lock = threading.RLock()
@@ -769,10 +1019,15 @@ class OutlookGroupClient:
             if not self._password:
                 raise OutlookApiError("登录已过期，请重新登录")
             try:
-                creds = http_login(self.email, self._password)
+                creds = http_login(self.email, self._password, totp_secret=self._totp_secret)
             except _HttpLoginUnsupportedError as e:
                 if getattr(config, "ENABLE_BROWSER_FALLBACK", True) and importlib.util.find_spec("playwright") is not None:
-                    creds = asyncio.run(browser_login(self.email, self._password, headless=config.HEADLESS))
+                    creds = asyncio.run(
+                        browser_login(
+                            self.email, self._password,
+                            headless=config.HEADLESS, totp_secret=self._totp_secret,
+                        )
+                    )
                 else:
                     raise OutlookApiError(f"登录已过期且自动续期失败: {e}")
             self._apply_auth(creds["cookies"], creds["token"], creds.get("claims"), creds.get("refresh_token", ""))
@@ -932,6 +1187,7 @@ class OutlookGroupClient:
         cb: ProgressCallback = None,
         session_dir: str | None = None,
         cancel_event: threading.Event | None = None,
+        totp_secret: str = "",
     ) -> "OutlookGroupClient":
         _check_cancel(cancel_event)
         target_dir = session_dir or _SESSION_DIR
@@ -939,19 +1195,23 @@ class OutlookGroupClient:
         _check_cancel(cancel_event)
         if cached is not None:
             cached._password = password or ""
+            cached._totp_secret = totp_secret or ""
             _emit(cb, "  ♻️ 复用已保存的登录会话（纯 HTTP）")
             return cached
         if not password:
             raise OutlookApiError("本地会话已过期或不存在，请输入密码重新登录")
         try:
             _check_cancel(cancel_event)
-            creds = http_login(email, password, cb=cb, cancel_event=cancel_event)
+            creds = http_login(
+                email, password, cb=cb, cancel_event=cancel_event, totp_secret=totp_secret
+            )
         except _HttpLoginUnsupportedError as e:
             _check_cancel(cancel_event)
             if getattr(config, "ENABLE_BROWSER_FALLBACK", True) and importlib.util.find_spec("playwright") is not None:
                 _emit(cb, f"  ↪️ {e}，自动回退浏览器登录...")
                 creds = await browser_login(
-                    email, password, headless=headless, cb=cb, cancel_event=cancel_event
+                    email, password, headless=headless, cb=cb,
+                    cancel_event=cancel_event, totp_secret=totp_secret,
                 )
             else:
                 raise OutlookApiError(f"{e}（当前环境未启用浏览器回退）")
@@ -965,6 +1225,7 @@ class OutlookGroupClient:
             refresh_token=str(creds.get("refresh_token") or ""),
         )
         client._password = password
+        client._totp_secret = totp_secret or ""
         _check_cancel(cancel_event)
         client.save_cache()
         return client

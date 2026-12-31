@@ -1044,6 +1044,10 @@ html[data-theme="dark"] .toast{background:rgba(245,245,247,.94);color:#1d1d1f}
         <label class="field-lbl" for="mb-pass">密码（有缓存会话可留空）</label>
         <input class="txt-inp" type="password" id="mb-pass" placeholder="输入邮箱密码" autocomplete="off">
       </div>
+      <div>
+        <label class="field-lbl" for="mb-totp">2FA 密钥 / 动态码（可选）</label>
+        <input class="txt-inp" type="text" id="mb-totp" placeholder="未开启 2FA 可留空，支持 Base32 密钥或 6 位验证码" autocomplete="off" spellcheck="false">
+      </div>
       <div class="setting-card" style="margin-top:0;box-shadow:none;background:var(--inset)">
         <div class="setting-info">
           <div class="t">无组时自动创建默认组</div>
@@ -1058,7 +1062,7 @@ html[data-theme="dark"] .toast{background:rgba(245,245,247,.94);color:#1d1d1f}
         <button class="btn btn-primary btn-pill" id="btn-mb-connect" style="flex:1;height:40px;font-size:14px">连接并读取组邮箱</button>
         <button type="button" class="btn btn-danger btn-pill" id="btn-mb-cancel" style="display:none;height:40px;padding:0 18px;font-size:14px;flex-shrink:0">停止登录</button>
       </div>
-      <div style="font-size:11.5px;color:var(--muted);text-align:center;margin-top:-6px">纯 HTTP 秒速登录 · 自动续期</div>
+      <div style="font-size:11.5px;color:var(--muted);text-align:center;margin-top:-6px">纯 HTTP 秒速登录 · 支持 2FA (TOTP) · 自动续期</div>
       <div class="auth-err" id="mb-err" style="margin-top:0"></div>
       <div id="mb-progress" style="display:none;flex-direction:column;gap:8px">
         <div class="progress-row"><span class="spinner"></span><span id="mb-prog-text">正在登录微软邮箱...</span></div>
@@ -1679,6 +1683,7 @@ async function connectMailbox(overrideEmail = '', cacheOnly = false) {
   if (loginState.running) return;
   const email = (overrideEmail || $('mb-email').value).trim();
   const password = cacheOnly ? '' : $('mb-pass').value;
+  const totp_secret = cacheOnly ? '' : ($('mb-totp') ? $('mb-totp').value.trim() : '');
   const errEl = $('mb-err');
   errEl.classList.remove('show');
   if (!email) {
@@ -1701,6 +1706,7 @@ async function connectMailbox(overrideEmail = '', cacheOnly = false) {
     const r = await post('/api/mailbox/connect', {
       email,
       password,
+      totp_secret,
       auto_create_group: $('mb-auto-create') ? $('mb-auto-create').checked : true,
     });
     if (loginState.runId !== myRun || loginState.cancelled) {
@@ -1749,6 +1755,7 @@ async function connectMailbox(overrideEmail = '', cacheOnly = false) {
       if (st.status === 'done') {
         setLoginUiBusy(false);
         $('mb-pass').value = '';
+        if ($('mb-totp')) $('mb-totp').value = '';
         closeSheet('sheet-mailbox');
         applySnapshot(st.result);
         state.live = [];
@@ -2333,6 +2340,7 @@ function bindEvents() {
   $('btn-mb-connect').addEventListener('click', () => connectMailbox());
   $('btn-mb-cancel').addEventListener('click', cancelMailboxLogin);
   $('mb-pass').addEventListener('keydown', e => { if (e.key === 'Enter') connectMailbox(); });
+  if ($('mb-totp')) $('mb-totp').addEventListener('keydown', e => { if (e.key === 'Enter') connectMailbox(); });
 
   $('mailbox-list').addEventListener('click', e => {
     const rm = e.target.closest('[data-rm-mb]');
