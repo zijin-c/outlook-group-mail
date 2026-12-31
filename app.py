@@ -73,7 +73,7 @@ _workspaces: dict[int, UserWorkspace] = {}
 _jobs: dict[str, dict] = {}
 _auth_failures: dict[str, list[float]] = {}
 _restoring_uids: set[int] = set()
-_startup_restored_uids: set[int] = set()
+_last_restore_at: dict[int, float] = {}
 _keepalive_started = False
 _lock = threading.Lock()
 
@@ -753,12 +753,24 @@ def api_admin_delete_user(target_id: int):
 
 
 # ── 用户隔离工作区 / 多邮箱管理 ─────────────────────────────────
-def _restore_user_mailboxes(uid: int) -> int:
+def _has_restorable_cache(uid: int, ws: UserWorkspace) -> bool:
+    sdir = users.user_session_dir(uid)
+    try:
+        cached_list = OutlookGroupClient.list_cached_sessions(sdir)
+    except Exception:
+        return False
+    with ws.lock:
+        mounted = set(ws.mailboxes.keys())
+        disconnected = set(ws.manually_disconnected)
+    return any(
+        str(cs.get("email") or "").strip().lower() not in (mounted | disconnected)
+        for cs in cached_list
+        if str(cs.get("email") or "").strip()
+    )
+
+
+def _run_restore_user_mailboxes(uid: int) -> int:
     uid = int(uid)
-    with _lock:
-        if uid in _restoring_uids:
-            return 0
-        _restoring_uids.add(uid)
     restored = 0
     try:
         ws = _get_ws(uid)
@@ -790,13 +802,38 @@ def _restore_user_mailboxes(uid: int) -> int:
                 if not ws.active_email:
                     ws.active_email = em
                 restored += 1
-    except Exception:
-        pass
+        if restored > 0:
+            print(f"[keepalive] uid={uid} restored {restored} mailbox(es)", flush=True)
+    except Exception as e:
+        print(f"[keepalive] uid={uid} restore error: {e}", flush=True)
     finally:
         with _lock:
             _restoring_uids.discard(uid)
-            _startup_restored_uids.add(uid)
     return restored
+
+
+def _restore_user_mailboxes(uid: int) -> int:
+    uid = int(uid)
+    with _lock:
+        if uid in _restoring_uids:
+            return 0
+        _restoring_uids.add(uid)
+        _last_restore_at[uid] = time.time()
+    return _run_restore_user_mailboxes(uid)
+
+
+def _trigger_user_restore(uid: int, force: bool = False) -> bool:
+    uid = int(uid)
+    now = time.time()
+    with _lock:
+        if uid in _restoring_uids:
+            return True
+        if not force and (now - _last_restore_at.get(uid, 0.0) < 15.0):
+            return False
+        _restoring_uids.add(uid)
+        _last_restore_at[uid] = now
+    threading.Thread(target=_run_restore_user_mailboxes, args=(uid,), daemon=True).start()
+    return True
 
 
 def _keepalive_tick() -> None:
@@ -848,15 +885,19 @@ def _start_keepalive_daemon() -> None:
             return
         _keepalive_started = True
 
+    if config.AUTO_RESTORE:
+        try:
+            for u in users.list_users():
+                uid = int(u["id"])
+                if _has_restorable_cache(uid, _get_ws(uid)):
+                    _trigger_user_restore(uid, force=True)
+        except Exception:
+            pass
+
+    if config.KEEPALIVE_MINUTES <= 0:
+        return
+
     def _loop():
-        if config.AUTO_RESTORE:
-            try:
-                for u in users.list_users():
-                    _restore_user_mailboxes(int(u["id"]))
-            except Exception:
-                pass
-        if config.KEEPALIVE_MINUTES <= 0:
-            return
         interval = max(60, config.KEEPALIVE_MINUTES * 60)
         while True:
             time.sleep(interval)
@@ -872,15 +913,8 @@ def _start_keepalive_daemon() -> None:
 def api_status():
     uid = int(g.user["id"])
     ws = _get_ws(uid)
-    if config.AUTO_RESTORE:
-        with _lock:
-            should_restore = (
-                not ws.mailboxes
-                and uid not in _startup_restored_uids
-                and uid not in _restoring_uids
-            )
-        if should_restore:
-            threading.Thread(target=_restore_user_mailboxes, args=(uid,), daemon=True).start()
+    if config.AUTO_RESTORE and _has_restorable_cache(uid, ws):
+        _trigger_user_restore(uid)
     req_mb = request.args.get("mailbox", "")
     if req_mb:
         _active_mailbox(ws, req_mb, set_active=True)

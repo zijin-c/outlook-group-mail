@@ -1547,6 +1547,7 @@ async function enterWorkspace(user) {
 }
 
 let restoreRetryCount = 0;
+let lastAutoRecoverAt = 0;
 
 function applySnapshot(snap) {
   state.mailboxes = snap.mailboxes || [];
@@ -1562,31 +1563,38 @@ function applySnapshot(snap) {
 }
 
 async function loadStatus(isRetry = false) {
+  const prevActive = state.activeMailbox;
+  const prevGid = state.group_id;
   const snap = await api('/api/status');
   if (!snap || snap.auth_required) return;
   applySnapshot(snap);
-  if (!isRetry) {
+  loadCachedSessions();
+  const switchedTarget = prevActive !== state.activeMailbox || prevGid !== state.group_id;
+  if (state.activeMailbox && state.group_id) {
+    if (!isRetry || switchedTarget) {
+      state.live = [];
+      state.archive = [];
+      state.openKey = '';
+      state.openDetail = null;
+      detailCache.clear();
+      renderReaderEmpty();
+      poll();
+      loadGroupSubscription();
+    }
+  } else if (!isRetry) {
     state.live = [];
     state.archive = [];
     state.openKey = '';
     state.openDetail = null;
     detailCache.clear();
     renderReaderEmpty();
-  }
-  if (state.activeMailbox && state.group_id) {
-    restoreRetryCount = 0;
-    loadCachedSessions();
-    poll();
-    loadGroupSubscription();
-  } else {
     renderMessages();
-    if (snap.restoring && !state.mailboxes.length && restoreRetryCount < 12) {
-      restoreRetryCount += 1;
-      setTimeout(() => { if (state.user) loadStatus(true); }, 1500);
-    } else if (!snap.restoring) {
-      restoreRetryCount = 0;
-      loadCachedSessions();
-    }
+  }
+  if (snap.restoring && restoreRetryCount < 20) {
+    restoreRetryCount += 1;
+    setTimeout(() => { if (state.user) loadStatus(true); }, 1200);
+  } else if (!snap.restoring) {
+    restoreRetryCount = 0;
   }
 }
 
@@ -1633,9 +1641,9 @@ function renderCachedMini() {
   if (!avail.length) { el.innerHTML = ''; }
   else {
     el.innerHTML = avail.map(s => `
-      <div class="cached-row" data-quick="${esc(s.email)}" title="一键恢复缓存会话">
+      <div class="cached-row" data-quick="${esc(s.email)}" title="${state.restoring ? '正在自动恢复会话' : '一键恢复缓存会话'}">
         <span class="em">${esc(s.email)}</span>
-        <span class="go">恢复</span>
+        <span class="go" style="${state.restoring ? 'color:var(--muted);font-weight:500' : ''}">${state.restoring ? '自动恢复中...' : '恢复'}</span>
         <button type="button" class="rm-c" data-del-cached="${esc(s.email)}" title="删除此缓存会话" aria-label="删除缓存">${ICONS.trash}</button>
       </div>`).join('');
   }
@@ -2203,8 +2211,14 @@ async function poll() {
       $('sync-msg').textContent = state.paused ? `已暂停（${t}）` : `已更新 ${t}`;
       $('sync-dot').className = state.paused ? 'sync-dot paused' : 'sync-dot';
     } else {
-      $('sync-msg').textContent = j.error || '同步失败';
+      const errMsg = j.error || '同步失败';
+      $('sync-msg').textContent = errMsg;
       $('sync-dot').className = 'sync-dot err';
+      if (errMsg.includes('请先连接 Outlook 邮箱') && Date.now() - lastAutoRecoverAt > 15000) {
+        lastAutoRecoverAt = Date.now();
+        restoreRetryCount = 0;
+        loadStatus(false);
+      }
     }
   } catch (e) {
     $('sync-msg').textContent = '网络异常';
